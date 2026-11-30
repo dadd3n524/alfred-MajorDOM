@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <title>alfred - MajorDOM</title>
+    <meta http-equiv="Permissions-Policy" content="ambient-light-sensor=(), speaker=(), vibrate=(), vr=()">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="/favicon.png" type="image/png">    
+    <link rel="stylesheet" href="/css/style.css">
+
+<style id="actualites-dedie-style">
+  #actualites-dedie-container {
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 12px;
+    border-radius: 10px;
+    max-height: 70vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+  #actualites-dedie-container .news-item {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+  #actualites-dedie-container .news-item:last-child {
+    margin-bottom: 0;
+  }
+  #actualites-dedie-container .news-item a {
+    color: #f8fafc;
+    text-decoration: none;
+    display: block;
+  }
+  #actualites-dedie-container .news-text-content strong {
+    display: block;
+    color: #f8fafc;
+    font-size: 0.98rem;
+    line-height: 1.35;
+    margin-bottom: 6px;
+  }
+  #actualites-dedie-container .news-text-content p {
+    color: #cbd5e1;
+    font-size: 0.85rem;
+    line-height: 1.35;
+    margin: 0;
+  }
+  #actualites-dedie-container .news-item img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    margin-bottom: 8px;
+  }
+  #actualites-dedie-container .loading,
+  #actualites-dedie-container .error {
+    color: #f8fafc;
+    background: #1e293b;
+    padding: 12px;
+    border-radius: 8px;
+  }
+</style>
+</head>
+<body>
+<div id="login-overlay" class="login-overlay">
+        <div id="login-modal" class="login-modal">
+            <div class="login-header">
+                <h3>Connexion</h3>
+                <div>
+                    <button class="login-lang-btn active" onclick="setLoginLanguage('fr')">FR</button>
+                    <button class="login-lang-btn" onclick="setLoginLanguage('en')">EN</button>
+                </div>
+            </div>
+            <div class="login-body">
+                <div class="form-group">
+                    <label id="label-email" for="email"></label>
+                    <input type="email" id="email" name="email">
+                </div>
+                <div class="form-group">
+                    <label id="label-password" for="password"></label>
+                    <input type="password" id="password" name="password">
+                </div>
+                <p id="login-error-message" class="login-error"></p>
+            </div>
+            <div class="login-footer">
+                <button id="guest-btn" class="guest-btn"></button>
+		<button id="resend-btn" onclick="handleResend()" style="display: none;"></button>
+                <button id="login-btn" onclick="handleLogin()"></button>
+            </div>
+            <div class="login-extra-links">
+                <a id="register-link" href="#"></a>
+                <a id="assistance-link" href="mailto:alfredmajordom.assistance@gmail.com"></a>
+            </div>
+        </div>
+
+        <div id="register-modal" class="login-modal" style="display: none;">
+            <div class="login-header">
+                <h3 id="register-title"></h3>
+            </div>
+            <div class="login-body">
+                <div class="form-group">
+                    <label id="label-register-email" for="register-email"></label>
+                    <input type="email" id="register-email" name="register-email">
+                </div>
+                <div class="form-group">
+                    <label id="label-register-password" for="register-password"></label>
+                    <input type="password" id="register-password" name="register-password">
+                </div>
+                <div class="form-group">
+                    <label id="label-register-confirm" for="register-confirm-password"></label>
+                    <input type="password" id="register-confirm-password" name="register-confirm-password">
+                </div>
+                <p id="register-error-message" class="login-error"></p>
+            </div>
+            <div class="login-footer">
+                <button id="register-btn" onclick="handleRegister()"></button>
+            </div>
+            <div class="login-extra-links">
+                <a id="back-to-login-link" href="#"></a>
+            </div>
+        </div>
+    </div>
+
+<div class="container" id="main-app-container">
+        <header>
+            <nav class="navigation">
+                <h1 class="headerWrapSection">alfred - MajorDOM<span id="guest-mode-indicator" style="display: none;"> 🔓</span></h1>
+    
+                <div class="header-buttons-container">
+                    <button id="btn1" class="nav-button active">Accueil</button>
+                    <button id="btn2" class="nav-button">Actualités</button>
+                    <button id="btn3" class="nav-button">Météo</button>
+                    <button id="btn4" class="nav-button">ESRA</button>
+                    <button id="btn5" class="nav-button">Archives</button>
+                    <button id="btn6" class="nav-button">alfred</button>
+                </div>
+    
+                <div class="langSelectButtonContainer">
+                    <div class="alfred-lang-selector">
+                        <button class="alfred-lang-btn active" onclick="setalfredLanguage('fr')">FR</button>
+                        <button class="alfred-lang-btn" onclick="setalfredLanguage('en')">EN</button>
+                    </div>
+                </div>
+            </nav>
+        </header>
+<main class="content-area">
+            <div id="section-home" class="service-section active">
+                <section>
+                    <div class="service-content">
+                        <div class="main_menu">
+                            <h2>HOME</h2>
+                            <div id="home-links">
+                                <div class="loading">Chargement...</div>
+                            </div>
+                        </div>
+                        <div class="secondary_menu">
+                            <h3>Messages</h3>
+                            <div class="messages">
+                                <div class="messages-header">
+                                    <h4>Messages:</h4>
+                                    <button class="refresh-btn" onclick="refreshAllData()" title="Actualiser les liens et messages">↻</button>
+                                </div>
+                                <ul id="home-messages">
+                                    <li class="loading">Chargement...</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+    
+            <div id="section-news" class="service-section">
+                <section>
+                    <div class="service-content">
+                        <div class="main_menu" style="display:none;"></div>
+                        <div class="secondary_menu" style="display:none;"></div>
+                        <div id="actualites-dedie-container" class="news-dedicated-container">
+                            <div class="loading">Chargement des actualités...</div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+    
+            <div id="section-meteo" class="service-section">
+                <section>
+                    <div class="service-content">
+                        <div class="main_menu">
+                            <h2>Météo</h2>
+                            <div class="messages">
+                                 <div class="messages-header">
+                                    <h4>Messages:</h4>
+                                    <button class="refresh-btn" onclick="refreshAllData()" title="Actualiser les liens et messages">↻</button>
+                                </div>
+                                <ul id="meteo-messages">
+                                    <li class="loading">Chargement...</li>
+                                </ul>
+                            </div>
+                        </div>
+                        <div class="secondary_menu">
+                            <h3>Paramètres</h3>
+                            <div id="meteo-links">
+                                <div class="loading">Chargement...</div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+    
+            <div id="section-esra" class="service-section">
+                <section>
+                    <div class="service-content">
+                        <div class="main_menu">
+                            <h2>Encyclopédie du Savoir Relatif et Absolu</h2>
+                            <div id="esra-links">
+                                <div class="loading">Chargement...</div>
+                            </div>
+                        </div>
+                        <div class="secondary_menu">
+                            <h3>Paramètres</h3>
+                            <div class="messages">
+                                <div class="messages-header">
+                                    <h4>Messages:</h4>
+                                    <button class="refresh-btn" onclick="refreshAllData()" title="Actualiser les liens et messages">↻</button>
+                                </div>
+                                <ul id="esra-messages">
+                                    <li class="loading">Chargement...</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+            <div id="section-archives" class="service-section">
+                            <section>
+                                <div class="service-content" style="flex-direction: column;">
+                                    <div class="main_menu">
+                                        <h2>Archives - Indexation en Temps Réel</h2>
+                                        
+                                        <div class="form-group">
+                                            <label for="kb-category-select">1. Choisir la catégorie (Index) :</label>
+                                            <select id="kb-category-select" class="alfred-input" style="width: 100%; border-radius: 8px; margin-top: 5px; padding: 12px;">
+                                                <option value="culture">Culture (culture_index)</option>
+                                                <option value="science">Science (science_index)</option>
+                                                <option value="philo">Philo (philo_index)</option>
+                                                <option value="medecine">Médecine (medecine_index)</option>
+                                                <option value="general">Général (general_index)</option>
+                                            </select>
+                                        </div>
+                                        
+                                        <div class="form-group" style="margin-top: 15px;">
+                                            <label for="kb-file-upload">2. Sélectionner le document (PDF, TXT, MD, EPUB, etc.) :</label>
+                                            <input type="file" id="kb-file-upload" class="alfred-input" style="width: 100%; border-radius: 8px; margin-top: 5px; padding: 12px;" accept=".pdf,.txt,.md,.epub,text/*,application/*">
+                                        </div>
+                                        
+                                        <div class="feedback-buttons" style="margin-top: 15px;">
+                                            <button id="kb-upload-btn" class="submit-btn" style="flex: 1;">Ajouter à l'Index</button>
+                                        </div>
+            
+                                        <!-- Zone de statut & progression dynamique -->
+                                        <div id="kb-upload-status-box" class="upload-status-box" style="display: none;">
+                                            <div class="status-header">
+                                                <span id="kb-status-spinner" class="status-spinner">📤</span>
+                                                <span id="kb-status-text">Étape 1/2 : Téléversement du fichier en cours...</span>
+                                            </div>
+                                            <div class="progress-bar-container">
+                                                <div id="kb-progress-bar" class="progress-bar-fill pulse"></div>
+                                            </div>
+                                            <small id="kb-status-filename" class="status-filename"></small>
+                                        </div>
+            
+                                        <hr class="section-divider" />
+            
+                                        <!-- Historique des documents indexés -->
+                                        <h3 class="history-title">📚 Documents présentement mémorisés</h3>
+                                        <div id="documents-list-container">
+                                            <p style="color: var(--texte-secondaire); text-align: center; padding: 15px;">Chargement de l'historique...</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                        </div>
+            
+    
+            <div id="section-alfred" class="service-section">
+                <section>
+                    <div class="alfred-interface">
+                        <div class="alfred-header">
+                            <div class="alfred-logo">
+                                <div class="alfred-logo-icon">❖</div>
+                                <div>
+                                    <h3 class="alfred-title">alfred</h3>
+                                    <p class="alfred-subtitle">MajorDOM</p>
+                                </div>
+                            </div>
+                            <div class="alfred-model-title" id="alfredModelTitle">alfred - MajorDOM</div>
+                            <div class="alfred-header-right">
+                                <select id="conversation-switcher" style="display: none;"></select>
+                                <button id="alfred-refresh-btn" class="alfred-refresh-btn" title="Nouvelle discussion">↻</button>
+                            </div>
+                        </div>
+                        <div class="alfred-chat-area initial">
+                            <div class="alfred-welcome">
+                                <div class="alfred-welcome-icon">💬</div>
+                                <h2 id="alfred-welcome-title">Bienvenue sur alfred - MajorDOM</h2>
+                                <p id="alfred-welcome-instruction" class="alfred-instruction">Votre assistant IA</p>
+                            </div>
+                            <div class="alfred-messages-container">
+                                <div class="alfred-messages" id="alfred-messages"></div>
+                                <div class="alfred-typing" id="alfred-typing">
+                                    <span class="cog-dot-pulse" aria-hidden="true"></span>
+                                    <span id="alfred-typing-status">En train d'écrire...</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="alfred-input-area">
+    <div class="alfred-input-container">
+        <input type="file" id="alfred-file-input" multiple hidden accept=".pdf,.txt,.md,.epub,text/*,application/*,image/*">
+        <textarea class="alfred-input" placeholder="Saisissez votre question ici..." id="alfred-message-input" rows="1"></textarea>
+        <button id="alfred-attach-btn" class="alfred-feedback-btn" title="Joindre des fichiers">📎</button>
+        <button id="alfred-menu-btn" class="alfred-feedback-btn" onclick="selectalfredModal()" title="Menu alfreds">☰</button>
+        <button id="alfred-send-btn" class="alfred-send-btn" onclick="sendalfredMessage()" title="Envoyer">➤</button>
+    </div>
+    <div id="alfred-attachments-preview" class="attachments-preview"></div>
+
+    <div id="search-confirmation-area" class="search-confirmation" style="display: none;">
+        <p>Alfred suggère de rechercher : <strong id="search-query-text"></strong></p>
+        <div class="search-confirmation-buttons">
+            <button id="confirm-search-btn">Oui, rechercher</button>
+            <button id="cancel-search-btn">Non, merci</button>
+        </div>
+    </div>
+
+    <div id="file-confirmation-area" class="search-confirmation" style="display: none;">
+        <p id="file-confirmation-question"></p>
+        <div class="search-confirmation-buttons">
+            <button id="confirm-file-btn">Oui, générer le fichier</button>
+            <button id="cancel-file-btn">Non, afficher ici</button>
+        </div>
+    </div>
+
+    <p id="alfred-footer-feedback" class="alfred-footer-text" onclick="openFeedbackModal()" style="cursor: pointer; text-decoration: underline;"></p>
+    <p id="alfred-footer-add-number" class="alfred-footer-text" onclick="openAddRepertoireModal()" style="cursor: pointer; text-decoration: underline; display: none;"></p>
+</div>
+                    </div>
+                </section>
+            </div>
+        </main>
+<footer>
+            <div class="lowerSection">
+                    <!-- ALFRED ACCOUNT & SERVER STATUS BAR -->
+                    <div id="alfred-server-link-bar" style="display:flex;align-items:center;gap:0.5rem;font-size:0.78rem;opacity:0.9;">
+                        <span id="alfred-server-badge">Serveur : chargement...</span>
+                        <a href="/account" style="color:inherit;text-decoration:underline;">Liaison IA</a>
+                    </div>
+                <span class="copyright">© 2025 Dany Cyr</span>
+                
+                <div class="footer-menu-container">
+                    <button id="footer-menu-btn" title="Menu">𓏬</button>
+                    <div id="footer-popup-menu" class="hidden">
+                        <button id="account-settings-btn" onclick="openProfileModal(event)">Paramètres du compte</button>
+                        <button id="account-link-page-btn" type="button" onclick="window.location.href='/account'">Compte &amp; Liaison IA</button>
+                        <button id="app-settings-btn">Paramètres de l'application</button>
+                        <hr class="menu-separator">
+                        <button id="footer-logout-btn" class="logout-action">Déconnexion</button>
+                        </div>
+                </div>
+            </div>
+        </footer>
+    </div>
+<div id="alfredSelectOverlay" class="feedback-overlay"></div>
+    <div id="alfredSelectModal" class="feedback-modal">
+        <div class="feedback-content">
+            <div class="feedback-header">
+                <h3 id="alfredMenuTitle">📁 Sélection de la base de données</h3>
+                <button class="close-btn" onclick="closealfredSelectModal()">×</button>
+            </div>
+            <div class="alfred-instructions">
+                <p id="alfredMenuInstructions">Choisissez la base de données à analyser pour répondre à vos questions.</p>
+            </div>
+            <div class="alfred-models-list">
+                <div class="alfred-model-item active" data-model="alfred - MajorDOM" data-sheet="alfred - MajorDOM">
+                    <div class="model-icon">⌭</div>
+                    <div class="model-info">
+                        <h4>alfred - MajorDOM</h4>
+                        <p>Discussion avec l'IA.</p>
+                    </div>
+                    <div class="model-status">🟢 Disponible</div>
+                </div>
+                <div class="alfred-model-item" data-model="Agenda" data-sheet="Agenda">
+                    <div class="model-icon">𝍄</div>
+                    <div class="model-info">
+                        <h4>Agenda Intelligent</h4>
+                        <p>Agenda avec fonctions optimisées.</p>
+                    </div>
+                    <div class="model-status">🟢 Disponible</div>
+                </div>
+                <div class="alfred-model-item" data-model="Répertoire" data-sheet="Contacts">
+                    <div class="model-icon">☶</div>
+                    <div class="model-info">
+                        <h4>Annuaire Intelligent</h4>
+                        <p>Répertoire de contacts intelligent.</p>
+                    </div>
+                    <div class="model-status">🟢 Disponible</div>
+                </div>
+                <div class="alfred-model-item" data-model="Assistant Intelligent" data-sheet="DataSheet01">
+                    <div class="model-icon">◈</div>
+                    <div class="model-info">
+                        <h4>Assistant Intelligent</h4>
+                        <p>Analyse la base de donnée selon vos critères.</p>
+                    </div>
+                    <div class="model-status">🟢 Disponible</div>
+                </div>
+                <div class="alfred-model-item" data-model="Analyse de Code" data-sheet="code-analysis">
+                    <div class="model-icon">✨</div>
+                    <div class="model-info">
+                        <h4>Analyse de Code</h4>
+                        <p>Système dédié à l'amélioration du code-source</p>
+                    </div>
+                    <div class="model-status">🟢 Disponible</div>
+                </div>
+            </div> <!-- Fermeture de alfred-models-list -->
+            <div class="feedback-buttons">
+                <button id="alfredApplyBtn" class="submit-btn">Appliquer</button>
+                <button id="alfredCancelBtn" class="cancel-btn">Annuler</button>
+            </div>
+        </div> <!-- Fermeture de feedback-content -->
+    </div> <!-- Fermeture de alfredSelectModal -->
+
+    <!-- MODALE PROFIL UTILISATEUR INDÉPENDANTE -->
+    <div id="profileOverlay" class="feedback-overlay"></div>
+    <div id="profileModal" class="feedback-modal">
+        <div class="feedback-content">
+            <div class="feedback-header">
+                <h3>Paramètres du Compte & Profil</h3>
+                <button class="close-btn" onclick="closeProfileModal()">×</button>
+            </div>
+            <div class="form-group" style="margin-top: 15px;">
+                <label for="profile-email">Adresse e-mail :</label>
+                <input type="email" id="profile-email" readonly style="opacity: 0.6; cursor: not-allowed;">
+            </div>
+            <div class="form-group">
+                <label for="profile-name">Nom complet / Pseudonyme :</label>
+                <input type="text" id="profile-name" placeholder="Ex: Dany Cyr">
+            </div>
+            <div class="form-group">
+                <label for="profile-role">Rôle / Spécialité :</label>
+                <input type="text" id="profile-role" placeholder="Ex: Chercheur en Sciences Politiques">
+            </div>
+            <div class="feedback-buttons" style="margin-top: 20px;">
+                <button onclick="saveProfile()" class="submit-btn" id="save-profile-btn">Enregistrer</button>
+                <button onclick="closeProfileModal()" class="cancel-btn">Annuler</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODALE PARAMÈTRES DE L'APPLICATION -->
+    <div id="appSettingsOverlay" class="feedback-overlay"></div>
+    <div id="appSettingsModal" class="feedback-modal app-settings-modal">
+        <div class="feedback-content" style="padding: 0;">
+            <div class="feedback-header">
+                <h3>⚙️ Paramètres de l'Application</h3>
+                <button class="close-btn" onclick="closeAppSettingsModal()">×</button>
+            </div>
+            
+            <div class="settings-wrapper">
+                <!-- Navigation par Volets (Tabs) -->
+                <div class="settings-tabs">
+                    <button class="tab-btn active" onclick="switchSettingsTab('theme')">🎨 Apparence</button>
+                    <button class="tab-btn" onclick="switchSettingsTab('links')">🔗 Gestion des Liens</button>
+                </div>
+
+                <!-- Contenu des Volets -->
+                <div class="settings-body">
+                    <!-- VOLET 1 : APPARENCE & THÈME -->
+                    <div id="tab-theme" class="tab-content active">
+                        <h4 class="tab-title">Personnalisation des Couleurs</h4>
+                        <div class="form-group">
+                            <label for="setting-color-primary">Header & Titres (Bleu principal) :</label>
+                            <input type="color" id="setting-color-primary" value="#0F2F5B" class="color-picker-input">
+                        </div>
+                        <div class="form-group">
+                            <label for="setting-color-accent">Accentuation & IA (Vert accent) :</label>
+                            <input type="color" id="setting-color-accent" value="#6ef936" class="color-picker-input">
+                        </div>
+                        <div class="form-group">
+                            <label for="setting-color-bg">Fond des Panneaux :</label>
+                            <input type="color" id="setting-color-bg" value="#3a4a58" class="color-picker-input">
+                        </div>
+                        <button class="cancel-btn" onclick="resetDefaultTheme()" style="margin-top: 10px; width: 100%;">Réinitialiser les couleurs par défaut</button>
+                    </div>
+
+                    <!-- VOLET 2 : GESTION DES LIENS -->
+                    <div id="tab-links" class="tab-content">
+                        <h4 class="tab-title">Ajouter un Lien / Titre aux Onglets</h4>
+                        <div class="form-group">
+                            <label for="setting-link-category">Onglet Cible :</label>
+                            <select id="setting-link-category" class="alfred-input" style="width: 100%; padding: 8px;">
+                                <option value="HOME.csv">HOME</option>
+                                <option value="Actualités.csv">Actualités</option>
+                                <option value="Météo.csv">Météo</option>
+                                <option value="ESRA.csv">ESRA</option>
+                                <option value="Archives.csv">Archives</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="setting-link-type">Type d'élément :</label>
+                            <select id="setting-link-type" class="alfred-input" style="width: 100%; padding: 8px;" onchange="toggleLinkUrlVisibility()">
+                                <option value="link">Lien Hypertexte</option>
+                                <option value="title">Titre de Catégorie</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="setting-link-name">Nom / Libellé :</label>
+                            <input type="text" id="setting-link-name" placeholder="Ex: Météo Média">
+                        </div>
+                        <div class="form-group" id="setting-url-group">
+                            <label for="setting-link-url">Adresse URL :</label>
+                            <input type="text" id="setting-link-url" placeholder="https://www.meteomedia.com">
+                        </div>
+                        <button class="submit-btn" onclick="addNewNavigationLink()" style="width: 100%; margin-top: 10px;">➕ Ajouter à l'Onglet</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="feedback-buttons">
+                <button onclick="saveAppSettings()" class="submit-btn" id="save-app-settings-btn">Enregistrer</button>
+                <button onclick="closeAppSettingsModal()" class="cancel-btn">Fermer</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/js/main.js?v=1795830457115"></script>
+    <script src="js/cognition-ui.js?v=1795833894620"></script>
+
+<script>
+(async function syncAlfredAccountServerStatus() {
+  const badge = document.getElementById("alfred-server-badge");
+  if (!badge) return;
+  try {
+    const res = await fetch("/api/me", { credentials: "include" });
+    if (!res.ok) {
+      badge.textContent = "Serveur : session non vérifiée";
+      return;
+    }
+    const data = await res.json();
+    const acc = data && data.account ? data.account : null;
+    if (!acc) return;
+    const ai = acc.aiServer || {};
+    if (ai.enabled && ai.tunnelUrl) {
+      badge.textContent = "IA distante : " + ai.tunnelUrl;
+    } else {
+      badge.textContent = "Serveur : " + window.location.origin + " (local / principal)";
+    }
+  } catch (_) {
+    badge.textContent = "Serveur : " + window.location.origin;
+  }
+})();
+</script>
+</body>
+</html>

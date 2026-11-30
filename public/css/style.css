@@ -1,0 +1,1546 @@
+/* ========================================
+   1. FONDAMENTAUX & VARIABLES CSS
+   ======================================== */
+:root {
+    /* Couleurs */
+    --bleu-principal: #0F2F5B;
+    --bleu-bouton: #1E5CB3;
+    --bleu-bouton-actif: #2B84FF;
+    --bleu-fond-clair: #bacfe0;
+    --gris-fond-fonce: #3a4a58;
+    --vert-accent: #6ef936;
+    --blanc-texte: #ffffff;
+    --violet-sombre: #4B286D;
+    --texte-secondaire: #bdc3c7;
+
+    /* Espacements */
+    --marge-globale: 3px; /* Marge demandée pour voir le fond */
+    --gap-panneaux: 5px;   /* Espace entre les panneaux de contenu */
+
+    /* Polices */
+    --police-principale: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+/* Réinitialisation et style de base */
+html {
+    box-sizing: border-box;
+    font-size: 16px;
+}
+
+*, *:before, *:after {
+    box-sizing: inherit;
+    /* Supprime les marges par défaut pour un contrôle total */
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: var(--police-principale);
+    height: 100dvh; /* Hauteur dynamique de l'écran */
+    width: 100vw;
+    overflow: hidden;
+    background-color: var(--bleu-fond-clair);
+    color: #333;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+/* ========================================
+   2. MISE EN PAGE PRINCIPALE (Mobile-First)
+   ======================================== */
+.container {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+header, footer {
+    flex-shrink: 0; /* Empêche le header et le footer de rétrécir */
+    z-index: 100;
+}
+
+.content-area {
+    flex: 1; /* Prend tout l'espace vertical restant */
+    display: flex;
+    flex-direction: column;
+    padding: var(--marge-globale);
+    overflow: hidden; 
+}
+
+/* Conteneur pour chaque "page" (HOME, Actualités, etc.) */
+.service-section {
+    display: none; /* Caché par défaut */
+    flex-direction: column;
+    flex: 1;
+    overflow: hidden;
+}
+
+.service-section.active {
+    display: flex; /* Seul le conteneur actif est visible */
+}
+
+/* Conteneur pour les panneaux .main_menu et .secondary_menu */
+.service-content {
+    flex: 1;
+    display: flex;
+    flex-direction: column; /* Mobile-First: les panneaux sont empilés verticalement */
+    gap: var(--gap-panneaux);
+    overflow: hidden;
+}
+
+/* Assure que la balise <section> s'étire et transmet la hauteur */
+.service-section > section {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+/* ========================================
+   3. EN-TÊTE ET NAVIGATION
+   ======================================== */
+header {
+    background-color: var(--bleu-principal);
+    box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+}
+
+.navigation {
+    display: flex;
+    flex-wrap: wrap; /* Permet aux éléments de passer à la ligne sur mobile */
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 15px; /* Espace vertical et horizontal */
+    padding: 10px;
+    min-height: 50px;
+}
+
+/* Le titre de la page */
+h1.headerWrapSection {
+    color: var(--blanc-texte);
+    font-size: 1.4em;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-grow: 1; /* Prend l'espace disponible à côté du sélecteur de langue */
+    order: 1;     /* S'affiche en premier */
+}
+
+/* Le conteneur pour les boutons de navigation principaux */
+.header-buttons-container {
+    display: flex;
+    gap: 5px;
+    width: 100%; /* Sur mobile, prend toute la largeur */
+    order: 3;    /* S'affiche en dernier, sur sa propre ligne */
+}
+
+.nav-button {
+    flex-grow: 1; /* Les boutons se partagent l'espace équitablement */
+    background-color: var(--bleu-bouton);
+    color: #c0d4e8;
+    border: none;
+    padding: 8px 5px; /* Padding optimisé pour mobile */
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 0.8rem; /* Taille de police relative */
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+    transition: all 0.2s ease;
+}
+
+.nav-button:hover {
+    background-color: #2a76d7;
+    transform: translateY(-2px);
+}
+
+.nav-button.active {
+    background-color: var(--bleu-bouton-actif);
+    color: var(--blanc-texte);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+}
+
+/* Le conteneur pour les boutons de langue */
+.langSelectButtonContainer {
+    display: flex;
+    order: 2; /* S'affiche à droite du titre */
+}
+
+.alfred-lang-selector {
+    display: flex;
+    gap: 5px;
+}
+
+.alfred-lang-btn {
+    background-color: transparent;
+    border: 1px solid var(--vert-accent);
+    color: var(--vert-accent);
+    padding: 4px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 0.75rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+.alfred-lang-btn.active,
+.alfred-lang-btn:hover {
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+}
+
+/* ========================================
+   4. PANNEAUX DE CONTENU (main_menu, secondary_menu)
+   ======================================== */
+
+/* Style commun aux deux panneaux principaux */
+.main_menu, .secondary_menu {
+    background: linear-gradient(160deg, var(--gris-fond-fonce) 0%, #25313d 100%);
+    border: 1px solid rgba(0,0,0,0.2);
+    border-radius: 8px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+    display: flex;
+    flex-direction: column;
+    padding: 15px;
+    overflow-y: auto;
+    color: var(--blanc-texte);
+    flex: 1;
+    min-height: 0;
+}
+
+/* Titres principaux des panneaux (H2, H3) */
+.main_menu h2, .secondary_menu h3 {
+    background-color: var(--bleu-principal);
+    color: var(--blanc-texte);
+    font-size: 1.2rem;
+    font-weight: 600;
+    text-align: center;
+    padding: 10px;
+    margin: -15px -15px 15px -15px;
+    border-radius: 8px 8px 0 0;
+}
+
+/* Titres de catégorie pour les listes de liens */
+.category-title {
+    color: var(--vert-accent);
+    font-size: 0.9rem;
+    font-weight: 700;
+    text-align: left;
+    margin: 25px 0 10px 0;
+    padding: 8px 12px;
+    background-color: rgba(0,0,0,0.2);
+    border-left: 4px solid var(--vert-accent);
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.category-title:first-child {
+    margin-top: 0;
+}
+
+/* Style pour chaque item dans une liste de liens */
+.item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 2px 0;
+}
+
+.item a {
+    color: var(--blanc-texte);
+    text-decoration: none;
+    padding: 6px 0;
+    transition: color 0.2s ease;
+}
+.item a:hover {
+    color: var(--vert-accent);
+}
+
+/* Style pour les listes de messages et d'actualités */
+.messages ul, .news-container {
+    list-style: none;
+}
+
+.messages-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    padding-bottom: 10px;
+}
+
+.messages-header h4 {
+    margin: 0;
+    font-size: 1rem;
+}
+
+.refresh-btn {
+    background-color: rgba(102, 204, 0, 0.2);
+    color: var(--vert-accent);
+    border: 1px solid var(--vert-accent);
+    padding: 4px 8px;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 1rem;
+    transition: all 0.3s ease;
+    width: 30px;
+    height: 30px;
+}
+.refresh-btn:hover {
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+    transform: rotate(360deg);
+}
+
+/* Style pour chaque message, avec couleur de priorité */
+.messages li {
+    padding: 8px;
+    background-color: rgba(255,255,255,0.05);
+    border-radius: 4px;
+    border-left: 3px solid var(--vert-accent);
+    margin-bottom: 5px;
+}
+.messages li p {
+    color: var(--texte-secondaire);
+    font-size: 0.9em;
+    line-height: 1.4;
+}
+
+.message-priority-high { border-left-color: #e74c3c !important; }
+.message-priority-medium { border-left-color: #f39c12 !important; }
+
+/* Style pour chaque article d'actualité */
+.news-item {
+    margin-bottom: 8px;
+    background-color: rgba(255,255,255,0.05);
+    border-radius: 6px;
+    overflow: hidden;
+    transition: background-color 0.2s ease;
+}
+.news-item:hover {
+    background-color: rgba(255,255,255,0.1);
+}
+
+.news-item a {
+    display: flex;
+    align-items: center;
+    text-decoration: none;
+    color: var(--blanc-texte);
+    padding: 8px;
+    gap: 10px;
+}
+
+.news-item img {
+    width: 60px;
+    height: 60px;
+    object-fit: cover;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.news-item strong {
+    font-size: 0.9em;
+    display: block;
+    margin-bottom: 4px;
+}
+.news-item p {
+    font-size: 0.8em;
+    color: var(--texte-secondaire);
+    line-height: 1.4;
+}
+
+/* ========================================
+   5. INTERFACE DU alfred
+   ======================================== */
+
+/* Conteneur principal de l'interface de chat */
+.alfred-interface {
+    background: linear-gradient(160deg, var(--gris-fond-fonce) 0%, #25313d 100%);
+    border: 1px solid rgba(0,0,0,0.2);
+    border-radius: 8px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+    display: flex;
+    flex-direction: column;
+    color: var(--blanc-texte);
+    flex: 1; 
+    min-height: 0;
+}
+
+/* En-tête de l'interface */
+.alfred-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 15px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    flex-shrink: 0;
+}
+
+.alfred-logo { 
+    display: flex; 
+    align-items: center; 
+    gap: 10px; 
+}
+
+.alfred-logo-icon { 
+    display: none; 
+}
+
+.alfred-title { 
+    font-size: 1rem; 
+    font-weight: 600; 
+}
+
+.alfred-subtitle { 
+    color: var(--vert-accent); 
+    font-size: 0.8rem; 
+}
+
+.alfred-model-title { 
+    color: var(--texte-secondaire); 
+    font-size: 0.8rem; 
+    font-weight: 400; 
+    text-align: center; 
+}
+
+.alfred-header-right { 
+    display: flex;
+    align-items: center; /* MODIFICATION : Ajout pour un meilleur alignement vertical */
+}
+
+/* Style pour le nouveau menu déroulant de l'historique */
+#conversation-switcher {
+    background-color: var(--bleu-principal);
+    color: var(--texte-secondaire);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 5px;
+    padding: 4px 8px;
+    margin-right: 10px; /* Espace entre le menu et le bouton */
+    font-size: 0.8rem;
+    cursor: pointer;
+    max-width: 150px; /* Empêche le titre d'être trop long */
+}
+
+#conversation-switcher:focus {
+    outline: none;
+    border-color: var(--vert-accent);
+}
+
+/* Zone centrale (qui contient soit le bienvenue, soit les messages) */
+.alfred-chat-area {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* Le message de bienvenue */
+.alfred-welcome {
+    margin: auto;
+    text-align: center;
+    color: var(--texte-secondaire);
+    padding: 10px;
+}
+
+.alfred-welcome-icon { 
+    font-size: 3rem; 
+    margin-bottom: 15px; 
+}
+
+.alfred-welcome h2 { 
+    font-size: 1.2rem; 
+    color: var(--blanc-texte); 
+    margin-bottom: 5px; 
+}
+
+.alfred-welcome p { 
+    font-size: 0.9rem; 
+}
+
+/* Le conteneur des messages qui doit scroller */
+.alfred-messages-container {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0,0,0,0.4) transparent;
+}
+.alfred-messages-container::-webkit-scrollbar { width: 5px; }
+.alfred-messages-container::-webkit-scrollbar-track { background: transparent; }
+.alfred-messages-container::-webkit-scrollbar-thumb { background-color: rgba(0,0,0,0.4); border-radius: 10px; }
+.alfred-messages-container::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,0.6); }
+
+/* Le conteneur direct des bulles de messages */
+.alfred-messages {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* Logique d'affichage : basculer entre bienvenue et messages */
+.alfred-chat-area.initial .alfred-messages-container { display: none; }
+.alfred-chat-area.conversation .alfred-welcome { display: none; }
+
+/* Styles pour les bulles, l'input, etc. */
+
+/* Masque la bulle de l'assistant tant qu'elle est vide 
+   et en attente du premier "token" de streaming. 
+*/
+.alfred-message.assistant.streaming-placeholder {
+    padding: 0;
+    margin: 0;
+    background-color: transparent;
+}
+
+.alfred-message { 
+    max-width: 85%; 
+    padding: 10px 15px; 
+    border-radius: 18px; 
+    line-height: 1.5; 
+    word-wrap: break-word; 
+}
+.alfred-message.user { 
+    background-color: var(--vert-accent); 
+    color: var(--violet-sombre); 
+    align-self: flex-end; 
+    border-bottom-right-radius: 5px; 
+}
+.alfred-message.assistant { 
+    background-color: rgba(255, 255, 255, 0.1); 
+    color: var(--blanc-texte); 
+    align-self: flex-start; 
+    border-bottom-left-radius: 5px; 
+}
+.alfred-typing { 
+    display: none; /* Reste caché par défaut */
+    align-self: flex-start; 
+    padding: 0 10px;
+    
+    /* NOUVEAU : Utiliser flex pour aligner le spinner et le texte */
+    display: flex;
+    align-items: center;
+    gap: 10px; /* Espace entre le spinner et le texte */
+}
+
+/* NOUVEAU : Style pour le texte d'état */
+#alfred-typing-status {
+    color: var(--texte-secondaire); /* */
+    font-style: italic; 
+    font-size: 0.9rem; /* */
+}
+
+/* Le style du spinner reste le même (ligne 362) */
+.spinner {
+  width: 28px;
+  /* ... (le reste de vos styles de spinner) ... */
+}
+.alfred-input-area { 
+    padding: 10px; 
+    border-top: 1px solid rgba(255, 255, 255, 0.1); 
+    background-color: rgba(0,0,0,0.1); 
+    flex-shrink: 0; 
+}
+.alfred-input-container { 
+    display: flex; 
+    align-items: center; 
+    gap: 10px; 
+}
+.alfred-input { 
+    flex: 1; 
+    padding: 12px 15px; 
+    border-radius: 25px; 
+    border: 1px solid rgba(255, 255, 255, 0.2); 
+    background-color: rgba(0, 0, 0, 0.2); 
+    color: var(--blanc-texte); 
+    font-size: 1rem; 
+    outline: none;
+    resize: none;
+    overflow-y: hidden;
+    line-height: 1.5;
+    max-height: 120px; 
+}
+.alfred-input:focus { 
+    border-color: var(--vert-accent); 
+}
+.alfred-feedback-btn, .alfred-send-btn { 
+    border-radius: 50%; 
+    width: 42px; 
+    height: 42px; 
+    flex-shrink: 0; 
+    cursor: pointer; 
+    display: flex; 
+    align-items: center; 
+    justify-content: center; 
+    font-size: 1.2rem; 
+    transition: background-color 0.2s ease; 
+    border: none; 
+}
+.alfred-feedback-btn { 
+    background-color: transparent; 
+    border: 1px solid var(--vert-accent); 
+    color: var(--vert-accent); 
+}
+.alfred-feedback-btn:hover { 
+    background-color: rgba(110, 249, 54, 0.1); 
+}
+.alfred-send-btn { 
+    background-color: var(--vert-accent); 
+    color: var(--violet-sombre); 
+}
+.alfred-send-btn:hover { 
+    background-color: #8eff57; 
+}
+.alfred-footer-text { 
+    text-align: center; 
+    color: var(--texte-secondaire); 
+    font-size: 0.8em; 
+    margin-top: 10px; 
+    cursor: pointer; 
+    text-decoration: underline; 
+}
+
+/* ===== ANIMATION SPINNER IA ===== */
+.spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%; /* Crée un cercle parfait */
+  
+  /* Crée un "arc" en utilisant les bordures */
+  border: 4px solid transparent; 
+  border-top-color: var(--vert-accent); /* Couleur de l'arc qui tourne */
+  
+  /* Applique l'animation de rotation */
+  animation: none;
+}
+
+/* Définit l'animation de rotation */
+@keyframes spin {
+  to {
+    transform: rotate(360deg); /* Fait un tour complet */
+  }
+}
+
+/* ===== STYLES POUR L'AJOUT DE FICHIERS ===== */
+
+/* Zone d'affichage des fichiers joints */
+.attachments-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px 0 10px; /* Un peu d'espace au-dessus */
+}
+
+.attachment-item {
+  display: flex;
+  align-items: center;
+  background-color: rgba(255, 255, 255, 0.1);
+  color: var(--blanc-texte);
+  padding: 4px 8px;
+  border-radius: 15px;
+  font-size: 0.8rem;
+  max-width: 150px;
+}
+
+.attachment-item span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attachment-item button {
+  background: none;
+  border: none;
+  color: var(--blanc-texte);
+  margin-left: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  padding: 0;
+  line-height: 1;
+}
+
+/* Effet visuel pour le glisser-déposer */
+.alfred-chat-area.dragover {
+  box-shadow: inset 0 0 0 3px var(--vert-accent);
+  border-radius: 8px; /* Doit correspondre au radius de .alfred-interface */
+}
+
+/* ========================================
+   6. ÉCRAN DE CONNEXION ET MODALS
+   ======================================== */
+
+/* Style de base pour l'arrière-plan flouté des modals */
+.feedback-overlay, #login-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(30, 40, 50, 0.7);
+    backdrop-filter: blur(5px);
+    z-index: 10000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+}
+
+#login-overlay.visible {
+    display: flex;
+}
+
+/* Style de base commun à toutes les modals */
+.feedback-modal, .login-modal {
+    /* CORRECTION : Ajout du positionnement pour centrer les modals */
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    
+    width: 90%;
+    max-width: 500px;
+    max-height: 90vh;
+    background: linear-gradient(135deg, var(--gris-fond-fonce) 0%, #25313d 100%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 15px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    color: var(--blanc-texte);
+    z-index: 10001;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+/* Exception pour la modale de login qui est déjà centrée par son parent flexbox */
+#login-overlay .login-modal {
+    position: static; /* Annule la position fixed */
+    top: auto;
+    left: auto;
+    transform: none; /* Annule la transformation */
+}
+
+
+/* En-tête des modals (connexion, feedback, etc.) */
+.login-header, .feedback-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 15px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    flex-shrink: 0;
+}
+.login-header h3, .feedback-header h3 {
+    font-size: 1.1rem;
+    margin: 0;
+}
+.close-btn {
+    background: none;
+    border: none;
+    color: var(--texte-secondaire);
+    font-size: 1.5rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+.close-btn:hover {
+    color: #e74c3c;
+    transform: scale(1.1);
+}
+
+/* Contenu principal des modals */
+.login-body, .feedback-content, .add-Repertoire-modal-content {
+    padding: 20px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.form-group {
+    margin-bottom: 15px;
+}
+label {
+    display: block;
+    margin-bottom: 8px;
+    color: var(--texte-secondaire);
+    font-size: 0.9rem;
+}
+input[type="text"], input[type="password"], input[type="email"],  textarea {
+    width: 100%;
+    padding: 12px;
+    background-color: rgba(0,0,0,0.2);
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 8px;
+    color: var(--blanc-texte);
+    font-size: 1rem;
+}
+input[type="text"]:focus, input[type="password"]:focus, textarea:focus {
+    outline: none;
+    border-color: var(--vert-accent);
+}
+.login-error {
+    color: #e74c3c;
+    font-size: 0.9em;
+    text-align: center;
+    min-height: 1.2em; /* Empêche le saut de layout */
+    margin-top: 5px;
+}
+
+/* Pied de page des modals (boutons) */
+.login-footer, .feedback-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 15px;
+    background-color: rgba(0,0,0,0.2);
+    flex-shrink: 0;
+}
+.login-footer button, .submit-btn, .cancel-btn {
+    flex: 1;
+    padding: 10px 20px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+/* Styles spécifiques aux boutons */
+#login-btn, #register-btn, .submit-btn { 
+    background-color: var(--vert-accent); 
+    color: var(--violet-sombre); 
+}
+#login-btn:hover, #register-btn:hover, .submit-btn:hover { 
+    background-color: #8eff57; 
+}
+
+.guest-btn {
+    background-color: transparent;
+    border: 1px solid var(--bleu-bouton);
+    color: var(--bleu-bouton);
+}
+.guest-btn:hover {
+    background-color: var(--bleu-bouton);
+    color: var(--blanc-texte);
+}
+
+.cancel-btn { 
+    background-color: var(--bleu-bouton); 
+    color: var(--blanc-texte); 
+}
+.cancel-btn:hover { 
+    background-color: var(--bleu-bouton-actif); 
+}
+
+/* Liens supplémentaires sous la modale de connexion/enregistrement */
+.login-extra-links {
+    padding: 15px;
+    text-align: center;
+    font-size: 0.8rem;
+    display: flex;
+    justify-content: space-around;
+    background-color: rgba(0,0,0,0.1);
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.login-extra-links a {
+    color: var(--texte-secondaire);
+    text-decoration: underline;
+    cursor: pointer;
+}
+.login-extra-links a:hover {
+    color: var(--vert-accent);
+}
+
+/* Boutons de langue dans la modale de connexion */
+.login-lang-btn {
+    background: transparent;
+    border: 1px solid var(--texte-secondaire);
+    color: var(--texte-secondaire);
+    padding: 3px 7px;
+    border-radius: 4px;
+    cursor: pointer;
+    margin-left: 5px;
+}
+.login-lang-btn.active {
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+    border-color: var(--vert-accent);
+}
+
+
+/* Spécificités pour la modale de sélection du alfred */
+.alfred-instructions { 
+    padding: 10px; 
+    background-color: rgba(0,0,0,0.1); 
+    border-left: 3px solid var(--vert-accent); 
+    border-radius: 4px; 
+    margin-bottom: 15px; 
+}
+.alfred-models-list { 
+    display: flex; 
+    flex-direction: column; 
+    gap: 10px; 
+}
+.alfred-model-item { 
+    display: flex; 
+    align-items: center; 
+    gap: 15px; 
+    padding: 10px; 
+    background-color: rgba(255,255,255,0.05); 
+    border: 1px solid transparent; 
+    border-radius: 8px; 
+    cursor: pointer; 
+    transition: all 0.2s ease; 
+}
+.alfred-model-item:hover { 
+    background-color: rgba(255,255,255,0.1); 
+}
+.alfred-model-item.active { 
+    border-color: var(--vert-accent); 
+    background-color: rgba(110, 249, 54, 0.1); 
+}
+.model-icon { 
+    font-size: 1.5rem; 
+}
+.model-info h4 { 
+    font-size: 1rem; 
+    margin-bottom: 4px; 
+}
+.model-info p { 
+    font-size: 0.8rem; 
+    color: var(--texte-secondaire); 
+}
+.model-status { 
+    margin-left: auto; 
+    font-size: 0.8rem; 
+}
+
+/* Masquer les modals spécifiques au chargement de la page */
+#feedbackModal,
+#addRepertoireModal,
+#alfredSelectModal {
+    display: none;
+}
+
+/* ========================================
+   7. PIED DE PAGE (FOOTER)
+   ======================================== */
+footer {
+    background-color: #38537A;
+}
+
+.lowerSection {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    min-height: 40px;
+    font-size: 0.78rem;
+}
+
+.copyright { color: var(--texte-secondaire); }
+.footer-menu-container { position: relative; }
+#footer-menu-btn { background-color: transparent; border: 1px solid rgba(255, 255, 255, 0.3); color: var(--blanc-texte); border-radius: 5px; cursor: pointer; font-size: 1rem; font-weight: bold; padding: 2px 10px; transition: background-color 0.2s ease; }
+#footer-menu-btn:hover { background-color: rgba(255, 255, 255, 0.1); }
+#footer-popup-menu { position: absolute; bottom: 100%; right: 0; background-color: var(--gris-fond-fonce); border-radius: 8px; box-shadow: 0 -4px 15px rgba(0, 0, 0, 0.3); margin-bottom: 8px; width: 180px; overflow: hidden; z-index: 11; border: 1px solid rgba(255, 255, 255, 0.2); }
+#footer-popup-menu.hidden { display: none; }
+#footer-popup-menu a { display: block; padding: 12px 15px; color: var(--blanc-texte); text-decoration: none; font-size: 0.9rem; transition: background-color 0.2s ease; }
+#footer-popup-menu a:hover { background-color: #4a5a6a; }
+
+/* Style de base pour les boutons dans le menu popup */
+#footer-popup-menu button {
+    display: block;
+    width: 100%;
+    padding: 12px 15px;
+    background-color: transparent;
+    border: none;
+    color: var(--blanc-texte);
+    text-align: left;
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+}
+
+/* Effet au survol pour les boutons standards */
+#footer-popup-menu button:hover {
+    background-color: #4a5a6a;
+}
+
+/* Style pour le séparateur */
+.menu-separator {
+    border: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    margin: 4px 0;
+}
+
+/* Style spécifique pour le bouton de déconnexion */
+#footer-popup-menu button.logout-action {
+    color: #ff8a80; /* Une couleur rouge pâle pour indiquer une action "dangereuse" */
+}
+
+#footer-popup-menu button.logout-action:hover {
+    background-color: #c0392b; /* Un fond rouge plus foncé au survol */
+    color: var(--blanc-texte);
+}
+
+/* ========================================
+   8. ADAPTATION RESPONSIVE (Media Queries)
+   ======================================== */
+
+/* === POINT DE RUPTURE : TABLETTE & PLUS (768px) === */
+@media (min-width: 768px) {
+
+    /* La navigation repasse sur une seule ligne */
+    .navigation {
+        flex-wrap: nowrap; /* Empêche le retour à la ligne */
+        padding: 10px 15px;
+    }
+
+    .header-buttons-container {
+        width: auto; /* La largeur redevient automatique */
+        order: 2;    /* Se place entre le titre et les langues */
+        flex-grow: 1; /* Prend l'espace central */
+        justify-content: center;
+    }
+    
+    .langSelectButtonContainer {
+        order: 3; /* Passe en dernier */
+    }
+
+    .nav-button {
+        flex-grow: 0; /* Les boutons ne s'étirent plus */
+        font-size: 0.9rem;
+        padding: 10px 15px;
+    }
+
+    /* Passage à une disposition en deux colonnes pour le contenu */
+    .service-content {
+        flex-direction: row; /* Les panneaux se placent côte à côte */
+    }
+
+    /* Répartition de l'espace entre les deux panneaux */
+    .main_menu {
+        flex: 2; /* Prend 2/3 de l'espace */
+    }
+    
+    .secondary_menu {
+        flex: 1; /* Prend 1/3 de l'espace */
+    }
+
+    /* Agrandissement léger du chat */
+    .alfred-message {
+        font-size: 1rem;
+    }
+
+    .alfred-logo-icon {
+        display: flex; /* Le logo réapparaît */
+    }
+}
+
+/* === POINT DE RUPTURE : PC & PLUS (1024px) === */
+@media (min-width: 1024px) {
+
+    /* Augmentation de la marge globale pour un affichage plus aéré */
+    .content-area {
+        padding: 10px;
+        gap: 10px;
+    }
+
+    /* Augmentation de la police du titre principal */
+    h1.headerWrapSection {
+        font-size: 1.6em;
+    }
+    
+    /* Les bulles de chat sont moins larges pour une meilleure lisibilité */
+    .alfred-message {
+        max-width: 80%;
+    }
+    
+    .alfred-model-title {
+        font-size: 1rem;
+    }
+}
+
+/* === POINT DE RUPTURE : GRANDS ÉCRANS (1440px) === */
+@media (min-width: 1440px) {
+    /* Augmentation de la taille de police générale pour un meilleur confort de lecture */
+    html {
+        font-size: 18px;
+    }
+
+    /* On limite la largeur des modals pour qu'elles ne soient pas trop grandes */
+    .feedback-modal, #login-modal {
+        max-width: 600px;
+    }
+}
+
+/* ===== ACTIONS POUR L'ANALYSE DE CODE ===== */
+.code-actions-container {
+    display: none; /* Caché par défaut */
+    justify-content: center;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 0 10px;
+}
+
+.code-action-btn {
+    background-color: rgba(255, 255, 255, 0.1);
+    color: var(--texte-secondaire);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 8px;
+    padding: 8px 15px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+.code-action-btn:hover {
+    background-color: var(--bleu-bouton);
+    color: var(--blanc-texte);
+    border-color: var(--bleu-bouton-actif);
+}
+
+/* ===== CONFIRMATION DE RECHERCHE INTERNET ===== */
+.search-confirmation {
+    background-color: rgba(110, 249, 54, 0.1);
+    border-top: 2px solid var(--vert-accent);
+    padding: 15px;
+    margin: 10px;
+    border-radius: 8px;
+    text-align: center;
+}
+
+.search-confirmation p {
+    color: var(--texte-secondaire);
+    margin-bottom: 10px;
+    font-size: 0.9rem;
+}
+
+.search-confirmation-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+}
+
+.search-confirmation-buttons button {
+    padding: 8px 15px;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+#confirm-search-btn {
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+}
+
+#cancel-search-btn {
+    background-color: rgba(255, 255, 255, 0.1);
+    color: var(--blanc-texte);
+}
+
+/* ===== CONFIRMATION DE RECHERCHE INTERNET (ET FICHIER) ===== */
+.search-confirmation {
+    background-color: rgba(110, 249, 54, 0.1);
+    border-top: 2px solid var(--vert-accent);
+    padding: 15px;
+    margin: 10px;
+    border-radius: 8px;
+    text-align: center;
+}
+
+.search-confirmation p {
+    color: var(--texte-secondaire);
+    margin-bottom: 10px;
+    font-size: 0.9rem;
+}
+
+.search-confirmation-buttons {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+}
+
+.search-confirmation-buttons button {
+    padding: 8px 15px;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+#confirm-search-btn, #confirm-file-btn { /* Style partagé pour le bouton de confirmation */
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+}
+
+#cancel-search-btn, #cancel-file-btn { /* Style partagé pour le bouton d'annulation */
+    background-color: rgba(255, 255, 255, 0.1);
+    color: var(--blanc-texte);   
+}
+
+/* ========================================
+   9. STYLES POUR CONTENU GÉNÉRÉ
+   ======================================== */
+
+/* Style pour l'image générée dans le chat */
+.generated-image {
+    max-width: 100%;
+    height: auto;
+    border-radius: 12px;
+    margin-top: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* Style pour le lien de téléchargement sous l'image */
+.download-link {
+    display: inline-block;
+    margin-top: 12px;
+    padding: 8px 15px;
+    background-color: rgba(110, 249, 54, 0.1);
+    border: 1px solid var(--vert-accent);
+    color: var(--vert-accent);
+    text-decoration: none;
+    border-radius: 8px;
+    font-size: 0.9em;
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+.download-link:hover {
+    background-color: var(--vert-accent);
+    color: var(--violet-sombre);
+}
+
+/* Style pour les blocs de code (balise <pre>) */
+.alfred-message pre {
+    background-color: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    padding: 12px;
+    margin: 8px 0;
+    white-space: pre-wrap;      /* Permet le retour à la ligne */
+    word-wrap: break-word;      /* Coupe les mots trop longs */
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 0.9em;
+    color: #c0d4e8; /* Couleur de texte légèrement différente pour le code */
+}
+
+/* La balise <code> à l'intérieur de <pre> */
+.alfred-message pre code {
+    /* La plupart du style est sur <pre>, <code> est juste un conteneur sémantique */
+    padding: 0;
+    margin: 0;
+    background: none;
+    font-size: inherit;
+}
+
+/* ===== PANNEAU DE DÉBOGAGE INSPECTABLE ===== */
+.debug-accordion {
+    background-color: rgba(0, 0, 0, 0.4);
+    border: 1px solid rgba(110, 249, 54, 0.3);
+    border-radius: 6px;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    font-size: 0.82rem;
+}
+
+.debug-accordion summary {
+    color: var(--vert-accent);
+    cursor: pointer;
+    font-weight: 600;
+    user-select: none;
+    outline: none;
+}
+
+.debug-accordion summary:hover {
+    text-decoration: underline;
+}
+
+.debug-content {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 250px;
+    overflow-y: auto;
+}
+
+.debug-step {
+    background-color: rgba(255, 255, 255, 0.05);
+    padding: 6px;
+    border-radius: 4px;
+    border-left: 2px solid var(--bleu-bouton-actif);
+}
+
+.debug-step strong {
+    color: #c0d4e8;
+    display: block;
+    margin-bottom: 4px;
+}
+
+.debug-step pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: monospace;
+    font-size: 0.75rem;
+    color: #a0b0c0;
+    margin: 0;
+}
+
+/* ===== ZONE DE STATUT & PROGRESSION DES ARCHIVES ===== */
+.upload-status-box {
+    margin-top: 20px;
+    padding: 15px;
+    background-color: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+}
+
+.status-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.95rem;
+    color: var(--blanc-texte);
+    font-weight: 500;
+}
+
+.status-spinner {
+    font-size: 1.2rem;
+}
+
+.status-filename {
+    display: block;
+    margin-top: 6px;
+    color: var(--texte-secondaire);
+    font-size: 0.82rem;
+}
+
+.progress-bar-container {
+    width: 100%;
+    height: 8px;
+    background-color: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    overflow: hidden;
+    margin-top: 10px;
+}
+
+.progress-bar-fill {
+    height: 100%;
+    width: 0%;
+    transition: width 0.4s ease, background-color 0.3s ease;
+}
+
+.progress-bar-fill.pulse { background-color: var(--bleu-bouton-actif); }
+.progress-bar-fill.success { background-color: var(--vert-accent); }
+.progress-bar-fill.error { background-color: #e74c3c; }
+
+.section-divider {
+    margin: 25px 0 15px 0;
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.history-title {
+    color: var(--vert-accent);
+    font-size: 1.05rem;
+    margin-bottom: 12px;
+}
+
+/* Tableau des documents */
+.docs-table-wrapper {
+    overflow-x: auto;
+    max-height: 350px;
+    overflow-y: auto;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.docs-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+    text-align: left;
+}
+
+.docs-table th {
+    background-color: var(--bleu-principal);
+    color: var(--blanc-texte);
+    padding: 10px;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.docs-table td {
+    padding: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    color: var(--blanc-texte);
+}
+
+.docs-table tr:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.badge-cat {
+    background-color: rgba(30, 92, 179, 0.4);
+    border: 1px solid var(--bleu-bouton);
+    color: #c0d4e8;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    text-transform: capitalize;
+}
+
+/* ========================================
+   MODALE PROFIL - SUPERPOSITION ABSOLUE
+   ======================================== */
+#profileOverlay {
+    display: none;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    background-color: rgba(15, 25, 35, 0.85) !important;
+    backdrop-filter: blur(6px) !important;
+    z-index: 99998 !important;
+}
+
+#profileModal {
+    display: none;
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: 90% !important;
+    max-width: 480px !important;
+    background: linear-gradient(135deg, #1e2836 0%, #151e2b 100%) !important;
+    border: 1px solid rgba(110, 249, 54, 0.3) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 15px 35px rgba(0, 0, 0, 0.6) !important;
+    color: #ffffff !important;
+    z-index: 99999 !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+
+/* Classes d'activation */
+#profileOverlay.active {
+    display: block !important;
+}
+
+#profileModal.active {
+    display: flex !important;
+}
+
+/* ========================================
+   MODALE PARAMÈTRES APPLICATION (A ONGLETS)
+   ======================================== */
+#appSettingsOverlay {
+    display: none;
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    background-color: rgba(15, 25, 35, 0.85) !important;
+    backdrop-filter: blur(6px) !important;
+    z-index: 99998 !important;
+}
+
+#appSettingsModal {
+    display: none;
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: 92% !important;
+    max-width: 550px !important;
+    background: linear-gradient(135deg, #1e2836 0%, #151e2b 100%) !important;
+    border: 1px solid rgba(110, 249, 54, 0.3) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 15px 35px rgba(0, 0, 0, 0.6) !important;
+    color: #ffffff !important;
+    z-index: 99999 !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+
+#appSettingsOverlay.active { display: block !important; }
+#appSettingsModal.active { display: flex !important; }
+
+.settings-wrapper {
+    display: flex;
+    flex-direction: column;
+    height: 380px;
+}
+
+.settings-tabs {
+    display: flex;
+    background-color: rgba(0, 0, 0, 0.3);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.tab-btn {
+    flex: 1;
+    padding: 12px;
+    background: transparent;
+    border: none;
+    color: var(--texte-secondaire);
+    font-weight: 600;
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    border-bottom: 2px solid transparent;
+}
+
+.tab-btn:hover {
+    color: var(--blanc-texte);
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.tab-btn.active {
+    color: var(--vert-accent);
+    border-bottom-color: var(--vert-accent);
+    background-color: rgba(110, 249, 54, 0.08);
+}
+
+.settings-body {
+    padding: 20px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.tab-content {
+    display: none;
+}
+
+.tab-content.active {
+    display: block;
+}
+
+.tab-title {
+    color: var(--vert-accent);
+    font-size: 1rem;
+    margin-bottom: 15px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-bottom: 5px;
+}
+
+.color-picker-input {
+    width: 100%;
+    height: 40px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+}
+
+/* Éviter le double indicateur quand le dock cognition est actif */
+.alfred-chat-area:has(#cognition-dock.visible) #alfred-typing { display: none !important; }
