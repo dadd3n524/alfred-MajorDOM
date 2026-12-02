@@ -5,6 +5,14 @@ class ResourceMonitor {
     constructor({ brainUrl, llamaServerUrl }) {
         this.brainUrl = brainUrl;
         this.llamaServerUrl = llamaServerUrl;
+    }
+
+    getLlamaServerUrl() {
+        const envUrl = (process.env.OLLAMA_URL || "").trim().replace(/\/+$/, "");
+        return envUrl || String(this.getLlamaServerUrl() || "").trim().replace(/\/+$/, "");
+    }
+
+    _unusedAnchor() {
         this.lastSnapshot = null;
         this.lastCheckAt = 0;
     }

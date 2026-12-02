@@ -244,12 +244,16 @@ window._lastDockPanelHtml = null;
         #cognition-dock.dock-state-gris #cognition-dock-btn, #cognition-dock.dock-state-gris .dock-1s-toggle, #cognition-dock.dock-state-gris .cog-card { border-color: #6b7280 !important; box-shadow: none !important; background: rgba(55,65,81,0.55) !important; color: #d1d5db !important; }
         #cognition-dock.dock-state-vert #cognition-dock-btn { border-color: #10b981; box-shadow: 0 0 10px rgba(16,185,129,0.22); background: rgba(6,78,59,0.28); }
         #cognition-dock.dock-state-rouge #cognition-dock-btn { border-color: #ef4444; box-shadow: 0 0 14px rgba(239,68,68,0.45); background: rgba(127,29,29,0.42); }
-        .dock-led { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:middle; }
-        .dock-state-mauve .dock-led { background:#c084fc; box-shadow:0 0 8px #a855f7; }
-        .dock-state-orange .dock-led { background:#fb923c; box-shadow:0 0 8px #f97316; }
-        .dock-state-gris .dock-led { background:#9ca3af; }
-        .dock-state-vert .dock-led { background:#34d399; box-shadow:0 0 6px #10b981; }
-        .dock-state-rouge .dock-led { background:#f87171; box-shadow:0 0 10px #ef4444; }
+        @keyframes alfredLedBlink {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.35; transform: scale(0.86); }
+        }
+        .dock-led { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:middle; animation: none; }
+        .dock-state-mauve .dock-led { background:#c084fc; box-shadow:0 0 8px #a855f7; animation: alfredLedBlink 1.35s ease-in-out infinite; }
+        .dock-state-orange .dock-led { background:#fb923c; box-shadow:0 0 8px #f97316; animation: alfredLedBlink 1.15s ease-in-out infinite; }
+        .dock-state-gris .dock-led { background:#9ca3af; animation: none; }
+        .dock-state-vert .dock-led { background:#34d399; box-shadow:0 0 6px #10b981; animation: none; }
+        .dock-state-rouge .dock-led { background:#f87171; box-shadow:0 0 10px #ef4444; animation: none; }
         .dock-1s-toggle { font-size:0.7rem; padding:2px 7px; border-radius:999px; border:1px solid rgba(255,255,255,0.2); background:rgba(15,23,42,0.7); color:#e2e8f0; cursor:pointer; }
         .dock-1s-toggle.active { border-color:#34d399; color:#6ee7b7; }
     `;
@@ -281,28 +285,41 @@ window._lastDockPanelHtml = null;
         return !hasMsgDom && !hasText;
     }
     function resolveDockState(scopedQuery, activeThreads, curiosityStats) {
+        const localProcessing = Boolean(
+            (typeof isProcessingQuery !== "undefined" && isProcessingQuery) ||
+            window._alfredQueryProcessing ||
+            (Array.isArray(window.messageQueue) && window.messageQueue.length > 0)
+        );
+        const serverProcessing = Boolean(scopedQuery && scopedQuery.running);
+        const isTreatmentActive = localProcessing || serverProcessing;
+
+        // 1. Référence primaire : traitement en cours -> ne retourne jamais "vert" ("prêt")
+        if (isTreatmentActive) {
+            if (!aiPingOk) {
+                return { key: "rouge", text: "erreur ia" };
+            }
+            const stepStr = String((scopedQuery && scopedQuery.step) || "").toLowerCase();
+            const isOtherProcess = /gervais|audit|vérif|mission|tunnel|ssd|rag|curiosit|outil|tool|recherche/i.test(stepStr) && !/rédaction finale|réponse d'alfred|alfred écrit|formule sa réponse/i.test(stepStr);
+            if (isOtherProcess) {
+                return { key: "mauve", text: "autre processus en cours" };
+            }
+            return { key: "orange", text: "alfred réfléchit" };
+        }
+
+        // 2. Traitement terminé : si l'IA est en erreur, afficher rouge, sinon vérifier autres processus en cours
         if (!aiPingOk) {
             return { key: "rouge", text: "erreur ia" };
         }
-        const localBusy = (typeof isProcessingQuery !== "undefined" && isProcessingQuery) || (Array.isArray(window.messageQueue) && window.messageQueue.length > 0) || Boolean(document.getElementById("alfred-typing") && document.getElementById("alfred-typing").style.display !== "none" && document.getElementById("alfred-typing").offsetParent !== null);
-        const isQueryRunning = Boolean(
-            (!window._stoppedUntil || Date.now() > window._stoppedUntil) &&
-            ((scopedQuery && scopedQuery.running) || localBusy)
+        const hasOtherProcess = Boolean(
+            (activeThreads && activeThreads.length > 0) ||
+            (curiosityStats && (curiosityStats.queuedCount > 0 || curiosityStats.readyToConsolidateCount > 0 || curiosityStats.isConsolidating))
         );
-        if (!isQueryRunning) {
-            return { key: "vert", text: "prêt" };
+        if (hasOtherProcess) {
+            return { key: "mauve", text: "autre processus en cours" };
         }
-        const stepStr = String((scopedQuery && scopedQuery.step) || "").toLowerCase();
-        const ageMs = scopedQuery && scopedQuery.updatedAt ? (Date.now() - scopedQuery.updatedAt) : 0;
-        const isGervaisOrProcess = /gervais|audit|vérif|mission|tunnel|ssd|rag|curiosit|outil|tool|recherche/i.test(stepStr) || (activeThreads && activeThreads.length > 0);
-        const isStalled = ageMs > 12000 && !/génér|écrit|rédig|répon|stream|alfred/i.test(stepStr);
-        if (isStalled) {
-            return { key: "gris", text: "en attente" };
-        }
-        if (isGervaisOrProcess && !/rédaction finale|réponse d'alfred|alfred écrit/i.test(stepStr)) {
-            return { key: "orange", text: "gervais travaille" };
-        }
-        return { key: "mauve", text: "alfred réfléchit" };
+
+        // 3. Aucun traitement en cours : retour au statut vert "prêt"
+        return { key: "vert", text: "prêt" };
     }
     function renderDock(queryStatus, threads, curiosityStats = null, telemetry = null) {
         const dock = document.getElementById("cognition-dock");
@@ -847,3 +864,5 @@ window._lastDockPanelHtml = null;
 
 window.addEventListener("load", () => { try { pollState(); } catch (_) {} });
 document.addEventListener("change", (e) => { if (e && e.target && e.target.id === "conversation-switcher") { try { pollState(); } catch (_) {} } });
+
+window.addEventListener("alfred:query-state", () => { if (typeof pollState === "function") pollState(); });

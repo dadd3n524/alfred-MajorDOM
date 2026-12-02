@@ -4,6 +4,7 @@ const path = require("path");
 const { logEvent } = require("./logger");
 
 const BUFFER_PATH = path.join(__dirname, "data", "curiosity_buffer.json");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class CuriosityEngine {
     constructor({ llamaServerUrl, brainUrl, activeModel, gpuQueue, resourceMonitor = null }) {
@@ -16,6 +17,16 @@ class CuriosityEngine {
         this.isConsolidating = false;
         this.idleThresholdMs = 3 * 60 * 1000;
         this.state = this.load();
+    }
+
+    getTargetUrl() {
+        const envUrl = (process.env.OLLAMA_URL || "").trim().replace(/\/+$/, "");
+        return envUrl || String(this.llamaServerUrl || "").trim().replace(/\/+$/, "");
+    }
+
+    shouldRunBackgroundLlm() {
+        const target = String(global.activeLlmTargetRole || process.env.ALFRED_LLM_TARGET || "both").trim().toLowerCase();
+        return target !== "alfred";
     }
 
     load() {
@@ -59,17 +70,21 @@ class CuriosityEngine {
     }
 
     getStats() {
-        const queued = this.state.topics.filter(t => t.status === "QUEUED_IDLE");
-        const explored = this.state.topics.filter(t => t.status === "READY_TO_CONSOLIDATE");
+        const state = this.state && typeof this.state === "object" ? this.state : {};
+        const topics = Array.isArray(state.topics) ? state.topics : [];
+        const consolidatedLog = Array.isArray(state.consolidatedLog) ? state.consolidatedLog : [];
+        const queued = topics.filter(t => t && t.status === "QUEUED_IDLE");
+        const explored = topics.filter(t => t && t.status === "READY_TO_CONSOLIDATE");
+        const lastActivity = typeof this.lastUserActivityAt === "number" ? this.lastUserActivityAt : Date.now();
         return {
             queuedCount: queued.length,
             readyToConsolidateCount: explored.length,
-            consolidatedTotal: this.state.consolidatedLog.length,
-            isConsolidating: this.isConsolidating,
+            consolidatedTotal: consolidatedLog.length,
+            isConsolidating: Boolean(this.isConsolidating),
             storageTarget: "server (SSD M.2)",
-            idleSeconds: Math.floor((Date.now() - this.lastUserActivityAt) / 1000),
-            recentTopics: this.state.topics.slice(0, 8),
-            recentConsolidated: this.state.consolidatedLog.slice(0, 8)
+            idleSeconds: Math.max(0, Math.floor((Date.now() - lastActivity) / 1000)),
+            recentTopics: topics.slice(0, 8),
+            recentConsolidated: consolidatedLog.slice(0, 8)
         };
     }
 
@@ -93,7 +108,7 @@ Réponds UNIQUEMENT en JSON valide :
 }`;
 
         try {
-            const res = await fetch(`${this.llamaServerUrl}/v1/chat/completions`, {
+            const res = await fetch(`${this.getTargetUrl()}/v1/chat/completions`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 signal: abortSignal || AbortSignal.timeout(20000),
@@ -178,9 +193,8 @@ Réponds UNIQUEMENT en JSON valide :
         if (typeof isUserQueryRunningFn === "function" && isUserQueryRunningFn()) return;
         if (Date.now() - this.lastUserActivityAt < this.idleThresholdMs) return;
 
-        const target = this.state.topics.find(
-            t => t.status === "QUEUED_IDLE" || t.status === "READY_TO_CONSOLIDATE"
-        );
+        const target = this.state.topics.find(t => t.status === "READY_TO_CONSOLIDATE")
+            || this.state.topics.find(t => t.status === "QUEUED_IDLE");
         if (!target) return;
 
         if (this.resourceMonitor) {
@@ -198,15 +212,16 @@ Réponds UNIQUEMENT en JSON valide :
                 const queriesToExplore = target.leads.slice(0, 2);
                 for (const q of queriesToExplore) {
                     if (Date.now() - this.lastUserActivityAt < this.idleThresholdMs) break;
+                    if (!String(this.brainUrl || "").trim()) continue;
                     try {
-                        const res = await fetch(`${this.brainUrl}/execute_mission`, {
+                        const res = await fetch(`${String(this.brainUrl).trim().replace(/\/+$/, "")}/execute_mission`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             signal: AbortSignal.timeout(120000),
                             body: JSON.stringify({
                                 mission_id: `curiosity-idle-${Date.now()}`,
                                 objectif_global: `Approfondissement autonome sur ${target.domain} : ${q}`,
-                                cible_precise: q,
+                                cible_precise: `${q}`,
                                 outils_suggeres: ["web_search", "rag_local"]
                             })
                         });
@@ -269,10 +284,11 @@ Réponds UNIQUEMENT en JSON valide :
 
                 const synthPrompt = `Tu es l'archiviste cognitif d'Alfred.
 Rédige une fiche de connaissance claire, structurée et exploitable par le moteur RAG sur le SSD M.2 de "server".
-Format attendu : Markdown structuré (# ${target.domain}, ## Principes clés, ## Détails techniques, ## Points de vigilance).`;
+Format attendu : Markdown structuré (# ${target.domain}, ## Principes clés, ## Détails techniques, ## Points de vigilance).
+Règle de curiosité : fournis une réponse complète et détaillée sur le sujet, puis termine impérativement par une question ouverte précise qui invite à une réflexion ultérieure.`;
 
                 const taskFn = async () => {
-                    const res = await fetch(`${this.llamaServerUrl}/v1/chat/completions`, {
+                    const res = await fetch(`${this.getTargetUrl()}/v1/chat/completions`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         signal: AbortSignal.timeout(180000),
@@ -298,21 +314,42 @@ Format attendu : Markdown structuré (# ${target.domain}, ## Principes clés, ##
                 if (consolidatedMarkdown && consolidatedMarkdown.trim().length > 40) {
                     const content = consolidatedMarkdown.trim() + "\n";
 
-                    // Envoi vers Gervais (/archive_knowledge) au format exact MemoryEntry
-                    const archRes = await fetch(`${this.brainUrl}/archive_knowledge`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        signal: AbortSignal.timeout(180000),
-                        body: JSON.stringify({
-                            sujet: target.domain,
-                            synthese_validee: content,
-                            tags: ["alfred_curiosity", "ssd_m2", safeSlug]
-                        })
-                    });
+                    const rawEnvBrain = process.env.BRAIN_URL;
+                    const brainTarget = (rawEnvBrain !== undefined ? String(rawEnvBrain).trim() : String(this.brainUrl || "").trim()).replace(/\/+$/, "");
+                    if (brainTarget) {
+                        const payload = {
+                            sujet: String(target.domain || "Sujet inconnu").trim().slice(0, 200),
+                            synthese_validee: String(content || "").trim(),
+                            tags: ["alfred_curiosity", "ssd_m2", String(safeSlug || "general").trim()].filter(Boolean)
+                        };
 
-                    if (!archRes.ok) {
-                        const errBody = await archRes.text().catch(() => "");
-                        throw new Error(`Gervais HTTP ${archRes.status} ${errBody.slice(0, 120)}`);
+                        let archRes = null;
+                        for (let attempt = 1; attempt <= 2; attempt++) {
+                            try {
+                                archRes = await fetch(`${brainTarget}/archive_knowledge`, {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    signal: AbortSignal.timeout(180000),
+                                    body: JSON.stringify(payload)
+                                });
+                                if (archRes.status === 429 && attempt < 2) {
+                                    await sleep(4000);
+                                    continue;
+                                }
+                                break;
+                            } catch (netErr) {
+                                if (attempt < 2) {
+                                    await sleep(3000);
+                                    continue;
+                                }
+                                throw netErr;
+                            }
+                        }
+
+                        if (!archRes || !archRes.ok) {
+                            const errBody = archRes ? await archRes.text().catch(() => "") : "";
+                            throw new Error(`Gervais HTTP ${archRes ? archRes.status : "ERR"} ${errBody.slice(0, 240)}`);
+                        }
                     }
 
                     target.status = "CONSOLIDATED";

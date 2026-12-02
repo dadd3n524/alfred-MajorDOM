@@ -50,6 +50,20 @@ class CognitionEngine {
         this.load();
     }
 
+    getTargetUrl() {
+        const envUrl = String(process.env.OLLAMA_URL || "").trim().replace(/\/+$/, "");
+        return envUrl || String(this.ollamaUrl || "").trim().replace(/\/+$/, "");
+    }
+
+    getTargetRole() {
+        const raw = String(process.env.ALFRED_LLM_TARGET || "both").trim().toLowerCase();
+        return ["both", "alfred", "gervais"].includes(raw) ? raw : "both";
+    }
+
+    shouldRunBackgroundLlm() {
+        return this.getTargetRole() !== "alfred";
+    }
+
     load() {
         try {
             if (fs.existsSync(THREADS_FILE)) {
@@ -183,6 +197,7 @@ class CognitionEngine {
     }
 
     async tick() {
+        if (!this.shouldRunBackgroundLlm()) return;
         if (this.isPaused()) return;
         const now = Date.now();
         let dirty = false;
@@ -372,7 +387,7 @@ ${thread.scratchpad.length ? JSON.stringify(thread.scratchpad, null, 2) : "Premi
 
 Quelle est la prochaine décision JSON ?`;
 
-        const res = await this.fetch(`${this.ollamaUrl}/api/chat`, {
+        const res = await this.fetch(`${this.getTargetUrl()}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: (() => { this.abortController = new AbortController(); return AbortSignal.any ? AbortSignal.any([this.abortController.signal, AbortSignal.timeout(45000)]) : this.abortController.signal; })(),
@@ -418,7 +433,7 @@ Réponds UNIQUEMENT en JSON valide :
 Question posée à l'utilisateur : ${thread.pendingQuestion}
 Déductions déjà acquises : ${JSON.stringify(thread.scratchpad.slice(-3))}`;
 
-        const res = await this.fetch(`${this.ollamaUrl}/api/chat`, {
+        const res = await this.fetch(`${this.getTargetUrl()}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: (() => { this.abortController = new AbortController(); return AbortSignal.any ? AbortSignal.any([this.abortController.signal, AbortSignal.timeout(45000)]) : this.abortController.signal; })(),

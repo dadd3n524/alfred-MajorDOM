@@ -351,18 +351,14 @@
                     <!-- ALFRED ACCOUNT & SERVER STATUS BAR -->
                     <div id="alfred-server-link-bar" style="display:flex;align-items:center;gap:0.5rem;font-size:0.78rem;opacity:0.9;">
                         <span id="alfred-server-badge">Serveur : chargement...</span>
-                        <a href="/account" style="color:inherit;text-decoration:underline;">Liaison IA</a>
+                        
                     </div>
                 <span class="copyright">© 2025 Dany Cyr</span>
                 
                 <div class="footer-menu-container">
                     <button id="footer-menu-btn" title="Menu">𓏬</button>
                     <div id="footer-popup-menu" class="hidden">
-                        <button id="account-settings-btn" onclick="openProfileModal(event)">Paramètres du compte</button>
-                        <button id="account-link-page-btn" type="button" onclick="window.location.href='/account'">Compte &amp; Liaison IA</button>
-                        <button id="app-settings-btn">Paramètres de l'application</button>
-                        <hr class="menu-separator">
-                        <button id="footer-logout-btn" class="logout-action">Déconnexion</button>
+                        <button id="unified-settings-btn" type="button">Paramètres</button>
                         </div>
                 </div>
             </div>
@@ -465,13 +461,303 @@
             
             <div class="settings-wrapper">
                 <!-- Navigation par Volets (Tabs) -->
-                <div class="settings-tabs">
-                    <button class="tab-btn active" onclick="switchSettingsTab('theme')">🎨 Apparence</button>
-                    <button class="tab-btn" onclick="switchSettingsTab('links')">🔗 Gestion des Liens</button>
+                <div id="unified-settings-tabs" class="settings-tabs" style="display:flex;gap:4px;flex-wrap:wrap;">
+                    <button type="button" class="tab-btn settings-tab-btn active" data-tab="account">Compte</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="link">Liaison IA</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="app">Application</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="themes">Thèmes</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="favorites">Favoris &amp; liens</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="prompts">System prompts</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="resources">Ressources &amp; horaire</button>
+                    <button type="button" class="tab-btn settings-tab-btn" data-tab="maintenance">Entretien &amp; mises à jour</button>
                 </div>
-
                 <!-- Contenu des Volets -->
                 <div class="settings-body">
+
+  <div id="unified-settings-panels" style="margin-bottom:12px;">
+    <div class="unified-tab-panel" data-panel="account">
+      <div style="display:flex;flex-direction:column;gap:8px;max-width:460px;">
+        <label style="font-size:12px;">Adresse e-mail
+          <input type="text" id="unified-profile-email" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">Nom complet / Pseudonyme
+          <input type="text" id="unified-profile-name" placeholder="Ex: Dany Cyr" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">Rôle / Spécialité
+          <input type="text" id="unified-profile-role" placeholder="Ex: Chercheur en Sciences Politiques" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+          <button type="button" id="unified-profile-save-btn">Enregistrer le profil</button>
+          <button type="button" onclick="fetch('/api/session/logout',{method:'POST',credentials:'same-origin'}).then(()=>window.location.href='/')" class="logout-action">Déconnexion</button>
+          <span id="unified-profile-status" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="link" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:8px;max-width:480px;">
+        <div style="font-size:12px;font-weight:600;">Infrastructure multi-appareils (jusqu'à 3 rôles distincts)</div>
+        <label style="font-size:12px;">1. Serveur Main / Point d'accès (HTTPS public)
+          <input type="text" id="unified-link-url" placeholder="Ex: https://alfred-majordom.site" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">2. Nœud Alfred (URL dédiée, optionnel)
+          <input type="text" id="unified-link-alfred-url" placeholder="Ex: http://100.73.183.117:3000 ou https://..." style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">3. Nœud Gervais (URL dédiée, optionnel)
+          <input type="text" id="unified-link-gervais-url" placeholder="Ex: http://100.73.183.118:5000 ou https://..." style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">Clé ou jeton d'accès (optionnel)
+          <input type="password" id="unified-link-token" placeholder="••••••••" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px;">
+          <button type="button" id="unified-link-save-btn">Enregistrer la liaison</button>
+          <button type="button" id="unified-link-test-btn">Tester la liaison</button>
+          <span id="unified-link-status" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+
+        <hr style="width:100%;border:0;border-top:1px solid rgba(255,255,255,0.12);margin:8px 0;">
+        <div style="font-size:12px;font-weight:600;">Session navigateur — Inscription du SID (alfred_sid)</div>
+        <label style="font-size:12px;">Identifiant de session (SID)
+          <input type="text" id="unified-link-sid-input" placeholder="Coller un SID actif (ex: depuis sessions.json ou cookie)" autocomplete="off" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="unified-link-sid-apply-btn">Appliquer le SID</button>
+          <span id="unified-link-sid-status" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+        <div style="font-size:11px;line-height:1.45;opacity:0.85;background:rgba(255,255,255,0.04);padding:8px;border-radius:6px;">
+          <strong>Comment inscrire le SID sans dégâts :</strong><br>
+          1. Récupérez un SID valide et non expiré (dans <code>data/sessions.json</code> sur le serveur ou via les outils développeur du navigateur).<br>
+          2. Collez-le ci-dessus et cliquez sur <strong>Appliquer le SID</strong> : le serveur vérifie d'abord qu'il existe et n'est pas expiré avant de mettre à jour le cookie <code>alfred_sid</code>.<br>
+          3. Laissez vides les champs de nœuds (Main / Alfred / Gervais) que vous ne souhaitez pas modifier afin de préserver les adresses déjà enregistrées.
+        </div>
+
+        <hr style="width:100%;border:0;border-top:1px solid rgba(255,255,255,0.12);margin:8px 0;">
+        <div style="font-size:12px;font-weight:600;">Paramètres de la commande &amp; arrière-plan</div>
+
+        <label style="font-size:12px;">Adresse / IP alternative du moteur LLM (Alfred / Gervais)
+          <input type="text" id="unified-link-llm-url" placeholder="Ex: http://100.73.183.117:11434" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+          <label style="font-size:12px;">Cible IA
+            <select id="unified-link-target" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+              <option value="both">Alfred + Gervais</option>
+              <option value="alfred">Alfred</option>
+              <option value="gervais">Gervais</option>
+            </select>
+          </label>
+          <label style="font-size:12px;">Distribution
+            <select id="unified-link-distro" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+              <option value="debian">Debian / Ubuntu</option>
+              <option value="arch">Arch Linux</option>
+            </select>
+          </label>
+          <label style="font-size:12px;">Arrière-plan
+            <select id="unified-link-bg-mode" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+              <option value="service">Service persistant</option>
+              <option value="foreground">Commande directe</option>
+            </select>
+          </label>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <button type="button" id="menu-gen-link-btn">Générer la clé &amp; la commande</button>
+          <button type="button" id="menu-copy-link-cmd-btn">Copier la commande</button>
+          <button type="button" id="menu-copy-link-key-btn">Copier la clé</button>
+        </div>
+        <label style="font-size:12px;">Clé de liaison (15 min)
+          <input type="text" id="menu-link-key" readonly placeholder="Cliquez sur Générer..." style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;">
+        </label>
+        <label style="font-size:12px;">Commande terminal
+          <textarea id="menu-link-cmd" rows="3" readonly placeholder="La commande à coller apparaîtra ici..." style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;"></textarea>
+        </label>
+        <span id="menu-quick-link-status" style="font-size:12px;opacity:0.85;"></span>
+      </div>
+    </div>
+    <div class="unified-tab-panel" data-panel="app" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:10px;max-width:480px;">
+        <p style="margin:0;opacity:0.85;">Réglages généraux de l'application et du suivi Interest.</p>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="setting-typewriter-enabled">
+          <span>Affichage progressif style dactylo (uniquement au chargement initial)</span>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;margin-top:8px;">
+          <span>Agent IA par défaut</span>
+          <select id="setting-default-agent" style="max-width:340px;padding:6px;">
+            <option value="alfred - MajorDOM">alfred - MajorDOM</option>
+            <option value="Agenda">Agenda Intelligent</option>
+            <option value="Répertoire">Annuaire Intelligent</option>
+            <option value="Assistant Intelligent">Assistant Intelligent</option>
+            <option value="Analyse de Code">Analyse de Code</option>
+          </select>
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+          <button type="button" id="unified-clear-secondary-btn">Effacer la mémoire secondaire &amp; stopper les tunnels</button>
+          <span id="unified-clear-secondary-status" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="themes" style="display:none;">
+      <p style="margin:0;opacity:0.85;">Personnalisation des couleurs et du thème visuel.</p>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="favorites" style="display:none;">
+      <p style="margin:0 0 8px 0;opacity:0.85;">Gestion du menu personnalisé de favoris et liens du tableau de bord.</p>
+      <button type="button" onclick="switchSettingsTab('links')">Ouvrir l'éditeur de liens</button>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="prompts" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:14px;max-width:620px;">
+        <div style="border:1px solid rgba(128,128,128,0.3);border-radius:6px;padding:8px 10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:13px;font-weight:600;">Prompt système principal (<code>data/system_prompt.txt</code>)</span>
+            <button type="button" id="sysprompt-toggle-btn">Déplier</button>
+          </div>
+          <div id="sysprompt-collapse-body" style="display:none;margin-top:8px;flex-direction:column;gap:8px;">
+            <textarea id="sysprompt-textarea" rows="9" style="width:100%;box-sizing:border-box;padding:8px;font-family:monospace;font-size:12px;"></textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" id="sysprompt-save-btn">Enregistrer le prompt</button>
+                <button type="button" id="sysprompt-reload-btn">Recharger</button>
+                <span id="sysprompt-status" style="font-size:12px;opacity:0.85;"></span>
+              </div>
+              <span id="sysprompt-count" style="font-size:12px;opacity:0.75;">0 car.</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="border:1px solid rgba(128,128,128,0.25);border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:13px;font-weight:600;">System prompts personnalisés</div>
+          <input type="hidden" id="custom-prompt-id">
+          <input type="text" id="custom-prompt-name" placeholder="Nom du prompt (ex: Analyste juridique)" style="width:100%;box-sizing:border-box;padding:6px;font-size:12px;">
+          <textarea id="custom-prompt-content" rows="4" placeholder="Instructions système dédiées à cet assistant..." style="width:100%;box-sizing:border-box;padding:6px;font-family:monospace;font-size:12px;"></textarea>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="custom-prompt-save-btn">Enregistrer le prompt perso</button>
+            <button type="button" id="custom-prompt-clear-btn">Nouveau / Vider</button>
+            <span id="custom-prompt-status" style="font-size:12px;opacity:0.85;"></span>
+          </div>
+          <div id="custom-prompts-list" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
+        </div>
+
+        <div style="border:1px solid rgba(128,128,128,0.25);border-radius:6px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:13px;font-weight:600;">Assistants personnalisés dédiés</div>
+          <input type="hidden" id="custom-assistant-id">
+          <input type="text" id="custom-assistant-name" placeholder="Nom de l'assistant (ex: Assistant Code)" style="width:100%;box-sizing:border-box;padding:6px;font-size:12px;">
+          <input type="text" id="custom-assistant-desc" placeholder="Courte description" style="width:100%;box-sizing:border-box;padding:6px;font-size:12px;">
+          <label style="font-size:12px;">System prompt associé (optionnel)
+            <select id="custom-assistant-prompt-select" style="width:100%;box-sizing:border-box;padding:6px;margin-top:2px;font-size:12px;">
+              <option value="">-- Prompt principal par défaut --</option>
+            </select>
+          </label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="custom-assistant-save-btn">Enregistrer l'assistant</button>
+            <button type="button" id="custom-assistant-clear-btn">Nouveau / Vider</button>
+            <span id="custom-assistant-status" style="font-size:12px;opacity:0.85;"></span>
+          </div>
+          <div id="custom-assistants-list" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="resources" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:12px;max-width:620px;font-size:13px;">
+        <p style="margin:0;opacity:0.85;">Allocation des ressources (Go / %) et plages horaires des scripts (<code>data/resource_schedule.json</code>).</p>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>RAM totale machine (Go)</span>
+            <input type="number" id="res-total-ram-gb" min="1" max="512" step="1" value="16">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>Part propre système (Go) <small id="res-user-ram-pct" style="opacity:0.75;"></small></span>
+            <input type="number" id="res-user-ram-gb" min="0" max="512" step="0.5" value="6">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>Part système global / IA (Go) <small id="res-global-ram-pct" style="opacity:0.75;"></small></span>
+            <input type="number" id="res-global-ram-gb" min="0" max="512" step="0.5" value="6">
+          </label>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>Plafond CPU (%)</span>
+            <input type="number" id="res-cpu-pct" min="5" max="100" step="5" value="70">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>Concurrence max (tâches)</span>
+            <input type="number" id="res-concurrency" min="1" max="16" step="1" value="1">
+          </label>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
+          <div style="border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="res-curiosity-enabled" checked>
+              <span>Script de curiosité</span>
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <label style="display:flex;flex-direction:column;gap:2px;flex:1;">
+                <span>Début</span>
+                <input type="time" id="res-curiosity-start" value="08:00">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;flex:1;">
+                <span>Fin</span>
+                <input type="time" id="res-curiosity-end" value="22:00">
+              </label>
+            </div>
+          </div>
+
+          <div style="border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="res-maintenance-enabled" checked>
+              <span>Script d'entretien</span>
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <label style="display:flex;flex-direction:column;gap:2px;flex:1;">
+                <span>Début</span>
+                <input type="time" id="res-maintenance-start" value="02:00">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;flex:1;">
+                <span>Fin</span>
+                <input type="time" id="res-maintenance-end" value="04:00">
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="res-save-btn">Enregistrer ressources &amp; horaires</button>
+          <span id="res-status-msg" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="unified-tab-panel" data-panel="maintenance" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:8px;max-width:560px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="maint-refresh-btn">Vérifier l'état</button>
+          <button type="button" id="maint-prune-btn">Purger sauvegardes data</button>
+          <span id="maint-status-msg" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+        <pre id="maint-summary" style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid rgba(128,128,128,0.25);border-radius:6px;white-space:pre-wrap;"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+    
+    </div>
+    <div class="unified-tab-panel" data-panel="maintenance" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:8px;max-width:560px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="maint-refresh-btn">Vérifier l'état</button>
+          <button type="button" id="maint-prune-btn">Purger sauvegardes data</button>
+          <span id="maint-status-msg" style="font-size:12px;opacity:0.85;"></span>
+        </div>
+        <pre id="maint-summary" style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid rgba(128,128,128,0.25);border-radius:6px;white-space:pre-wrap;"></pre>
+      </div>
+    </div>
+  </div>
                     <!-- VOLET 1 : APPARENCE & THÈME -->
                     <div id="tab-theme" class="tab-content active">
                         <h4 class="tab-title">Personnalisation des Couleurs</h4>
@@ -548,7 +834,7 @@
     if (!acc) return;
     const ai = acc.aiServer || {};
     if (ai.enabled && ai.tunnelUrl) {
-      badge.textContent = "IA distante : " + ai.tunnelUrl;
+      if (badge) { badge.style.display = "none"; badge.textContent = ""; }
     } else {
       badge.textContent = "Serveur : " + window.location.origin + " (local / principal)";
     }
@@ -557,5 +843,72 @@
   }
 })();
 </script>
+
+<section id="alfred-interest-panel" style="margin:12px;padding:12px;border:1px solid rgba(128,128,128,0.25);border-radius:8px;font-size:13px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+    <strong>Interest — Fils &amp; relances</strong>
+    <div style="display:flex;gap:6px;">
+      <button type="button" id="interest-tab-pending">En attente</button>
+      <button type="button" id="interest-tab-fired">Déclenchés</button>
+      <button type="button" id="interest-refresh">Actualiser</button>
+    </div>
+  </div>
+  <div id="interest-counts" style="margin-top:6px;opacity:0.75;font-size:12px;">Chargement...</div>
+  <ul id="interest-list" style="margin:8px 0 0 0;padding-left:18px;"></ul>
+</section>
+
+<script src="/js/interest-ui.js"></script>
+
+<script>
+(function() {
+  const btn = document.getElementById("unified-clear-secondary-btn");
+  const statusEl = document.getElementById("unified-clear-secondary-status");
+  if (!btn || btn.dataset.bound) return;
+  btn.dataset.bound = "1";
+  btn.addEventListener("click", async () => {
+    const ok = window.confirm("Effacer la mémoire secondaire (discussions et fils actifs) et stopper les tunnels actifs de votre compte ?");
+    if (!ok) return;
+    if (statusEl) statusEl.textContent = "Effacement en cours...";
+    try {
+      const resp = await fetch("/api/me/secondary-memory/reset", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) {
+        throw new Error(data.error || "Échec de l'opération");
+      }
+      const urlInput = document.getElementById("unified-link-url") || document.getElementById("tunnelUrl");
+      if (urlInput) urlInput.value = "";
+      if (statusEl) statusEl.textContent = "Mémoire secondaire effacée et tunnels arrêtés.";
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Erreur : " + err.message;
+    }
+  });
+})();
+</script>
+
+
+<script>
+(async function prefillMultiNodes() {
+  try {
+    const mainInput = document.getElementById("unified-link-url");
+    const alfredInput = document.getElementById("unified-link-alfred-url");
+    const gervaisInput = document.getElementById("unified-link-gervais-url");
+    const r = await fetch("/api/me", { credentials: "include" });
+    if (!r.ok) return;
+    const d = await r.json().catch(() => null);
+    const ai = d && d.account && d.account.aiServer ? d.account.aiServer : null;
+    if (!ai) return;
+    if (mainInput && !mainInput.value && (ai.mainUrl || ai.tunnelUrl)) {
+      mainInput.value = ai.mainUrl || ai.tunnelUrl;
+    }
+    if (alfredInput && !alfredInput.value && ai.alfredUrl) {
+      alfredInput.value = ai.alfredUrl;
+    }
+    if (gervaisInput && !gervaisInput.value && ai.gervaisUrl) {
+      gervaisInput.value = ai.gervaisUrl;
+    }
+  } catch (_) {}
+})();
+</script>
+
 </body>
 </html>

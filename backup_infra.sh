@@ -58,3 +58,21 @@ ssh "${DEST_HOST}" "mkdir -p ${DEST_DIR}"
 scp "${ARCHIVE_PATH}" "${DEST_HOST}:${DEST_DIR}/${ARCHIVE_NAME}"
 
 echo "Sauvegarde envoyée vers ${DEST_HOST}:${DEST_DIR}/${ARCHIVE_NAME}"
+
+# 4. Exportation du projet vers GitHub (origin)
+if command -v git >/dev/null 2>&1 && git -C ~/blog rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if git -C ~/blog remote get-url origin >/dev/null 2>&1; then
+    if git -C ~/blog diff --quiet && git -C ~/blog diff --cached --quiet && [ -z "$(git -C ~/blog status --porcelain)" ]; then
+      echo "GitHub : aucun changement local à exporter."
+    else
+      git -C ~/blog add -A
+      if ! git -C ~/blog diff --cached --quiet; then
+        git -C ~/blog commit -m "Backup infra ${STAMP}"
+      fi
+      git -C ~/blog push -u origin main
+      echo "Projet exporté vers GitHub (origin/main)."
+    fi
+  else
+    echo "GitHub : remote origin non configuré, export ignoré."
+  fi
+fi

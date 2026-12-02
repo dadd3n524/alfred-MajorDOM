@@ -35,6 +35,7 @@ const PUBLIC_AUTH_PATHS = new Set([
   "/api/auth/google/callback",
   "/api/auth/logout",
   "/api/session/status",
+  "/api/session/set-sid",
   "/api/curiosity/common-contributions",
   "/api/curiosity/state"
 ]);
@@ -46,7 +47,8 @@ const ACCOUNT_SELF_SERVICE_PATHS = new Set([
   "/api/me/profile",
   "/api/me/ai-server",
   "/api/me/devices/touch",
-  "/api/me/memory/reset"
+  "/api/me/memory/reset",
+  "/api/me/secondary-memory/reset"
 ]);
 
 function isApprovedForSite(sess) {
@@ -90,6 +92,10 @@ function isValidLocalAdminRequest(req) {
     return next();
   }
 
+  if (req.method === "POST" && req.path === "/api/link/claim") {
+    return next();
+  }
+
   if (!sess) {
     if (isApi) {
       return res.status(401).json({ success: false, error: "Authentification Google requise." });
@@ -103,12 +109,6 @@ function isValidLocalAdminRequest(req) {
     return next();
   }
 
-  if (!isApprovedForSite(sess)) {
-    if (isApi) {
-      return res.status(403).json({ success: false, error: "Accès non approuvé par l'API (appairage requis)." });
-    }
-    return res.status(403).send("Accès bloqué : approbation API / appairage requis.");
-  }
 
   next();
 });
@@ -322,6 +322,7 @@ async function performInternetSearch(query) {
 // ========================================
 
 async function queryLocalKnowledgeBase(query, category = null) {
+    if (!HAS_EXPLICIT_BRAIN_URL) return "";
     try {
         const response = await fetch(`${BRAIN_URL}/execute_mission`, {
             signal: global.activeQueryAbort ? global.activeQueryAbort.signal : undefined,
@@ -344,8 +345,124 @@ async function queryLocalKnowledgeBase(query, category = null) {
     }
 }
 
-async function performAutoWebSearch(query) {
+async function directWikipediaSearch(query) {
+    const cleanQuery = String(query || "").replace(/[^p{L}p{N}s-]/gu, " ").replace(/s+/g, " ").trim().slice(0, 120);
+    if (!cleanQuery) return "";
+    const langs = ["fr", "en"];
+    const blocks = [];
+    for (const lang of langs) {
+        try {
+            const url = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&srsearch=${encodeURIComponent(cleanQuery)}`;
+            const r = await fetch(url, {
+                timeout: 10000,
+                headers: { "User-Agent": "AlfredMajorDOM/1.0 (contact@alfred-majordom.site)" }
+            });
+            if (!r.ok) continue;
+            const j = await r.json();
+            const hits = j?.query?.search || [];
+            for (const h of hits) {
+                const snippet = String(h.snippet || "").replace(/<[^>]+>/g, " ").replace(/s+/g, " ").trim();
+                if (h.title && snippet) {
+                    blocks.push(`Source: Wikipédia (${lang}) — ${h.title}\nExtrait: ${snippet}`);
+                }
+            }
+            if (blocks.length >= 3) break;
+        } catch (_) {}
+    }
+    return blocks.join("\n\n---\n\n");
+}
+
+async function directDuckDuckGoHtmlSearch(query) {
     try {
+        const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+        const r = await fetch(url, {
+            timeout: 12000,
+            headers: {
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept-Language": "fr-CA,fr;q=0.9,en;q=0.8"
+            }
+        });
+        if (r.status === 503 || r.status === 429) {
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            r = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    contents: [{
+                        parts: [{
+                            text: `Fournis des informations factuelles, précises et concises pour répondre à la requête suivante (contexte Québec / francophone si pertinent) : ${query}`
+                        }]
+                    }]
+                }),
+                timeout: 20000
+            });
+        }
+        if (!r.ok) return "";
+        const html = await r.text();
+        const decodeEntities = (s) => s
+            .replace(/&amp;/g, "&")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&quot;/g, '"')
+            .replace(/&#x27;/g, "'")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        const snippets = [];
+        const snippetRegex = /class="result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+        const titleRegex = /class="result__a"[^>]*>([\s\S]*?)<\/a>/gi;
+        const titles = [];
+        let tm;
+        while ((tm = titleRegex.exec(html)) !== null && titles.length < 5) {
+            const t = decodeEntities(tm[1]);
+            if (t) titles.push(t);
+        }
+        let sm;
+        let idx = 0;
+        while ((sm = snippetRegex.exec(html)) !== null && snippets.length < 5) {
+            const s = decodeEntities(sm[1]);
+            if (s) {
+                const title = titles[idx] ? `Titre: ${titles[idx]}\n` : "";
+                snippets.push(`Source: DuckDuckGo Web\n${title}Extrait: ${s}`);
+                idx++;
+            }
+        }
+        return snippets.join("\n\n---\n\n");
+    } catch (_) {
+        return "";
+    }
+}
+
+async function directGeminiFallback(query) {
+    const apiKey = (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) || (process.env.GOOGLE_API_KEY && process.env.GOOGLE_API_KEY.trim()) || "";
+    if (!apiKey) return "";
+    try {
+        const model = (process.env.GEMINI_MODEL && process.env.GEMINI_MODEL.trim()) || "gemini-3.8-flash";
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const r = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                contents: [{
+                    parts: [{
+                        text: `Fournis des informations factuelles, précises et concises pour répondre à la requête suivante (contexte Québec / francophone si pertinent) : ${query}`
+                    }]
+                }]
+            }),
+            timeout: 20000
+        });
+        if (!r.ok) return "";
+        const data = await r.json();
+        const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
+        return text ? `Source: Gemini (${model})\n${text}` : "";
+    } catch (_) {
+        return "";
+    }
+}
+
+async function performAutoWebSearch(query) {
+    if (HAS_EXPLICIT_BRAIN_URL) try {
         const response = await fetch(`${BRAIN_URL}/execute_mission`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -357,13 +474,17 @@ async function performAutoWebSearch(query) {
             }),
             timeout: 120000
         });
-        if (!response.ok) return "";
-        const data = await response.json();
-        return (data.decouvertes || []).map(d => `Source: ${d.source}\n${d.contenu_brut}`).join("\n\n---\n\n");
+        if (response.ok) {
+            const data = await response.json();
+            const out = (data.decouvertes || []).map(d => `Source: ${d.source}\n${d.contenu_brut}`).join("\n\n---\n\n");
+            if (out && out.trim()) return out;
+        }
     } catch (error) {
         console.error("[Gervais Web] Erreur:", error.message);
-        return "";
     }
+    const webResults = (await directWikipediaSearch(query)) || (await directDuckDuckGoHtmlSearch(query));
+    if (webResults && webResults.trim()) return webResults;
+    return await directGeminiFallback(query);
 }
 
 /**
@@ -404,9 +525,13 @@ async function saveSynthesisToKnowledgeBase(prompt, synthesizedResponse) {
         } catch (archiveErr) {
             console.error("⚠️ [Archives] Publication ignorée :", archiveErr.message);
         }
+        const cleanBrainUrl = String(typeof BRAIN_URL !== "undefined" ? BRAIN_URL : "").trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//i.test(cleanBrainUrl)) {
+            return;
+        }
         console.log(`🧠 [Apprentissage] Mise à jour de la mémoire : ${fileName}...`);
 
-        const response = await fetch(`${BRAIN_URL}/archive_knowledge`, {
+        const response = await fetch(`${cleanBrainUrl}/archive_knowledge`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -739,6 +864,10 @@ function setQueryStep(stepLabel) {
 }
 
 async function auditWithGervais(userPrompt, context, alfredDraft) {
+    const effectiveTarget = String(global.activeLlmTargetRole || process.env.ALFRED_LLM_TARGET || "both").trim().toLowerCase();
+    if (effectiveTarget === "alfred") {
+        return { approved: true, text: alfredDraft };
+    }
     const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
     const GERVAIS_MODEL = ACTIVE_MODEL;
 
@@ -797,69 +926,8 @@ async function auditWithGervais(userPrompt, context, alfredDraft) {
 // ========================================
 // 6. ENDPOINTS API
 // ========================================
-app.post('/api/login', async (req, res) => {
-    const { email, password } = req.body;
-    if (!fs.existsSync(USERS_FILE_PATH)) {
-        return res.status(500).json({ success: false, message: 'User database not found.' });
-    }
-    const users = [];
-    fs.createReadStream(USERS_FILE_PATH)
-        .pipe(csv())
-        .on('data', (row) => users.push(row))
-        .on('end', async () => {
-            const user = users.find(u => u.email === email);
-            if (!user) {
-                return res.json({ success: false, message: 'Authentication failed.' });
-            }
-            if (user.isVerified !== 'true') {
-                return res.json({ success: false, message: 'Account not verified. Please check your email.' });
-            }
-            try {
-                const match = await bcrypt.compare(password, user.passwordHash);
-                res.json({ success: match, message: match ? 'Login successful' : 'Authentication failed.' });
-            } catch (error) {
-                console.error("Erreur de connexion:", error);
-                res.status(500).json({ success: false, message: 'Server error during login.' });
-            }
-        });
-});
-
-app.post('/api/register', async (req, res) => {
-    const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ success: false, message: 'Email and password are required.' });
-    let users = [];
-    if (fs.existsSync(USERS_FILE_PATH)) {
-        await new Promise(resolve => {
-            fs.createReadStream(USERS_FILE_PATH).pipe(csv()).on('data', (row) => users.push(row)).on('end', resolve);
-        });
-    }
-    const userIndex = users.findIndex(u => u.email === email);
-    try {
-        if (userIndex !== -1 && users[userIndex].isVerified === 'true') {
-            return res.status(409).json({ success: false, message: 'Email already in use.' });
-        }
-        const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
-        const verificationToken = crypto.randomBytes(32).toString('hex');
-        const tokenExpires = new Date(Date.now() + 3600000).toISOString();
-        const newUser = { email, passwordHash, isVerified: 'false', verificationToken, tokenExpires };
-        if (userIndex !== -1) {
-            users[userIndex] = { ...users[userIndex], ...newUser };
-        } else {
-            users.push(newUser);
-        }
-        fs.writeFileSync(USERS_FILE_PATH, new Parser({ header: true }).parse(users));
-        const verificationUrl = `${process.env.SERVER_URL}/api/verify-email?token=${verificationToken}`;
-        await transporter.sendMail({
-            from: `"alfred - MajorDOM" <${process.env.EMAIL_USER}>`,
-            to: email,
-            subject: 'Activez votre compte alfred - MajorDOM',
-            html: `<h1>Finalisez votre inscription</h1><p>Cliquez sur le lien ci-dessous pour activer votre compte :</p><a href="${verificationUrl}" style="padding: 10px 20px; background-color: #6ef936; color: #4B286D; text-decoration: none; border-radius: 5px;">Activer mon compte</a><p>Ce lien expirera dans une heure.</p>`,
-        });
-        res.json({ success: true, message: 'Registration email sent. Please check your inbox.' });
-    } catch (error) {
-        console.error("Erreur d'enregistrement:", error);
-        res.status(500).json({ success: false, message: 'Server error during registration.' });
-    }
+app.all(["/api/login", "/api/register"], (req, res) => {
+  res.status(410).json({ success: false, error: "Connexion basique retirée : utilisez /api/auth/google." });
 });
 
 app.get('/api/verify-email', async (req, res) => {
@@ -1097,7 +1165,8 @@ function extractJsonFromString(text) {
 
 
 const LLAMA_SERVER_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:5000";
+const BRAIN_URL = (process.env.BRAIN_URL && process.env.BRAIN_URL.trim()) || (process.env.GERVAIS_URL && process.env.GERVAIS_URL.trim()) || "";
+const HAS_EXPLICIT_BRAIN_URL = Boolean((process.env.BRAIN_URL && process.env.BRAIN_URL.trim()) || (process.env.GERVAIS_URL && process.env.GERVAIS_URL.trim()));
 const ACTIVE_MODEL = process.env.OLLAMA_MODEL || "qwen2.5:7b";
 
 function getFormattedDate() {
@@ -1241,24 +1310,21 @@ Format JSON strict :
 }
 
 async function evaluateSearchResult(alfredPlan, accumulatedContext, attemptedQueries = []) {
-    const currentYear = new Date().getFullYear();
-    const expansions = Array.isArray(alfredPlan.expansion_requise) ? alfredPlan.expansion_requise.join(", ") : "Aucune";
-    // On transforme le tableau des échecs en texte
+    const expansions = Array.isArray(alfredPlan?.expansion_requise) ? alfredPlan.expansion_requise.join(", ") : "Aucune";
     const triedQueriesStr = attemptedQueries.length > 0 ? attemptedQueries.join(" | ") : "Aucune";
 
     const systemPrompt = `Tu es Gervais, l'évaluateur de données Web.
         Ton rôle est de vérifier si le texte extrait contient TOUTES les informations exigées par le planificateur.
-        
+
         PLAN À VALIDER :
-        - Information cible : ${alfredPlan.information_cible}
+        - Information cible : ${alfredPlan?.information_cible || ""}
         - Détails satellites exigés : ${expansions}
-        
+
         RÈGLES D'ÉVALUATION :
-        1. "is_sufficient": true UNIQUEMENT si l'information cible ET les détails satellites majeurs sont présents. 
-           ⚠️ RÈGLE STRICTE : Vérifie physiquement les données. Si la question demande une liste spécifique (ex: "14 critères"), tu DOIS vérifier que les 14 éléments sont explicitement présents dans le texte. Si le texte ne fait que mentionner l'existence de la liste sans la donner, renvoie false.
+        1. "is_sufficient": true UNIQUEMENT si l'information cible ET les détails satellites majeurs sont présents.
         2. "next_search_query": Si c'est false, génère UNE SEULE expression de recherche très courte (max 4-5 mots) dans la langue la plus susceptible de trouver l'information manquante. Ne pose pas de question.
-        ⚠️ RÈGLE DE DIVERSITÉ ABSOLUE : Tu as DÉJÀ essayé ces requêtes sans trouver la réponse : [${triedQueriesStr}]. Tu as l'INTERDICTION STRICTE de proposer à nouveau l'une de ces phrases. Change radicalement tes mots-clés ou de langue pour débloquer de nouveaux résultats.
-        
+        3. Requêtes déjà essayées : [${triedQueriesStr}]. Propose une formulation différente si nécessaire.
+
         Format JSON strict :
         {
           "is_sufficient": true ou false,
@@ -1266,32 +1332,54 @@ async function evaluateSearchResult(alfredPlan, accumulatedContext, attemptedQue
           "next_search_query": "mots clés optimisés"
         }`;
 
-    const userContent = `[DATE ACTUELLE : ${getFormattedDate()}]\nTexte extrait :\n${accumulatedContext.substring(0, 3500)}`;
+    const userContent = `[DATE ACTUELLE : ${getFormattedDate()}]\nTexte extrait :\n${String(accumulatedContext || "").substring(0, 3500)}`;
 
     try {
         const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        model: ACTIVE_MODEL, // Utilisez le nom exact de votre modèle
-                        messages: [
-                            { role: 'system', content: systemPrompt },
-                            { role: 'user', content: userContent }
-                        ],
-                        temperature: 0.0,
-                        response_format: { type: "json_object" }, // <-- LA SOLUTION MAGIQUE
-                        stream: false
-                    })
-                });
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: AbortSignal.timeout(90000),
+            body: JSON.stringify({
+                model: ACTIVE_MODEL,
+                messages: [
+                    { role: "system", content: systemPrompt },
+                    { role: "user", content: userContent }
+                ],
+                temperature: 0.0,
+                response_format: { type: "json_object" },
+                stream: false
+            })
+        });
 
-         if (!response.ok) throw new Error("API hors ligne"); // ou return {...} selon la fonction
+        if (!response.ok) throw new Error("API hors ligne (" + response.status + ")");
         const data = await response.json();
-        const content = data.choices[0].message.content || "{}";
-        const cleanJson = extractJsonFromString(content) || content.substring(content.indexOf('{'), content.lastIndexOf('}') + 1);
-        return JSON.parse(cleanJson);
-        
+        const content = data?.choices?.[0]?.message?.content || "{}";
+        const startBrace = content.indexOf("{");
+        const endBrace = content.lastIndexOf("}");
+        const rawSlice = (startBrace !== -1 && endBrace > startBrace) ? content.substring(startBrace, endBrace + 1) : "";
+        const cleanJson = extractJsonFromString(content) || rawSlice;
+        if (!cleanJson) {
+            throw new Error("Aucun JSON détecté: " + String(content).slice(0, 140));
+        }
+        const parsed = JSON.parse(cleanJson);
+        return {
+            is_sufficient: Boolean(parsed.is_sufficient),
+            reason: typeof parsed.reason === "string" && parsed.reason.trim() ? parsed.reason.trim() : "Évaluation incomplète",
+            next_search_query: typeof parsed.next_search_query === "string" ? parsed.next_search_query.trim() : ""
+        };
     } catch (error) {
-        return { is_sufficient: false, reason: "Erreur de parsing", next_search_query: "" };
+        console.error("[Évaluation Gervais] Repli activé:", error.message);
+        const baseWords = String(alfredPlan?.information_cible || attemptedQueries[0] || "")
+            .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+            .split(/\s+/)
+            .filter(w => w.length > 3)
+            .slice(0, 3);
+        const fallbackQuery = baseWords.length ? baseWords.join(" ") + " quebec" : "marche alimentaire quebec";
+        return {
+            is_sufficient: false,
+            reason: "Évaluation en mode repli (" + error.message + ")",
+            next_search_query: fallbackQuery
+        };
     }
 }
 
@@ -1402,8 +1490,12 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             res.setHeader('X-Accel-Buffering', 'no');
             res.flushHeaders();
 
-            if (global.activeQueryAbort) { try { global.activeQueryAbort.abort(); } catch (_) {} }
-            global.activeQueryAbort = new AbortController();
+            const reqAbortController = new AbortController();
+            global.activeQueryAbort = reqAbortController;
+            res.on("close", () => {
+                if (typeof keepAliveInterval !== "undefined" && keepAliveInterval) clearInterval(keepAliveInterval);
+                if (global.activeQueryAbort === reqAbortController) global.activeQueryAbort = null;
+            });
             setConvoQueryStatus(conversation_id, { running: true, step: "Initialisation de la requête..." });
             const sendSSE = (data) => {
                 if (data && data.type === "status_update" && data.content) {
@@ -1419,7 +1511,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             sendSSE({ type: 'conversation_id', id: conversation_id });
 
             const baseSystemPrompt = fs.existsSync(SYSTEM_PROMPT_PATH) ? fs.readFileSync(SYSTEM_PROMPT_PATH, 'utf-8') : 'Tu es Alfred, un assistant IA précis et serviable.';
-            const languageDirective = "\n\nCONSIGNE DE COMPORTEMENT ET DE FORMAT : Tu interagis via une messagerie instantanée rapide. Rédige tes réponses de manière directe, fluide et conversationnelle. N'utilise des sections structurées (comme 'Sources') que si le plan t'a fourni des données réelles à citer. Priorise TOUJOURS les informations fournies dans le 'Contexte validé'. Si la réponse provient de documents locaux, cite la source. Si le contexte local est vide et que tu réponds grâce à tes connaissances générales, précise-le naturellement en début de réponse sans t'excuser.";
+            const languageDirective = "\n\nCONSIGNE DE COMPORTEMENT ET DE FORMAT : Tu interagis via une messagerie instantanée rapide. Rédige tes réponses de manière directe, fluide et conversationnelle. N'utilise des sections structurées (comme 'Sources') que si le plan t'a fourni des données réelles à citer. Priorise TOUJOURS les informations fournies dans le 'Contexte validé'. Si la réponse provient de documents locaux, cite la source. Si le contexte local est vide et que tu réponds grâce à tes connaissances générales, précise-le naturellement en début de réponse sans t'excuser. N'étale pas inutilement l'infrastructure interne ou le routage IA sauf lorsque l'utilisateur pose une question technique ou demande l'état du système. N'adresse JAMAIS la parole à 'Gervais' ni à 'Gérard' ni à un nom de module ou d'agent interne : ton seul interlocuteur dans le chat est l'utilisateur. Ne mentionne jamais d'échec de recherche interne ou de source hypothétique si aucune source réelle n'a été fournie.";
             
             let messages = [{ role: 'system', content: baseSystemPrompt + languageDirective + cognitionSystemHint }];
 
@@ -1451,6 +1543,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                         }
             
                         curiosity.touchUserActivity();
+                        if (typeof interest !== "undefined" && interest && typeof interest.observeExchange === "function") { interest.observeExchange({ userText: originalPrompt }); }
                         const selfAwareness = await resourceMonitor.buildSelfAwarenessPrompt();
                         recentConversationContext = selfAwareness + "\n\n" + (recentConversationContext || "");
                         const alfredPlan = await runAlfredPlanner(originalPrompt, recentConversationContext);
@@ -1550,10 +1643,11 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                                         const combinedText = accumulatedContexts.join('\n\n');
                                 
                                                                         sendSSE({ type: 'status_update', content: `Évaluation (Pass ${attempt}/${maxAttempts})...` });
-                                                                        const evalDecision = setQueryStep("Gervais en cours (évaluation recherche)..."); await evaluateSearchResult(alfredPlan, combinedText, Array.from(attemptedQueries));
+                                                                        setQueryStep("Gervais en cours (évaluation recherche)...");
+                                                                        const evalDecision = await evaluateSearchResult(alfredPlan, combinedText, Array.from(attemptedQueries));
                                                                         sendDebug(`2. Évaluation Gervais (Pass ${attempt}/${maxAttempts})`, evalDecision);
                                 
-                                                                        if (evalDecision.is_sufficient) {
+                                                                        if (evalDecision && evalDecision.is_sufficient) {
                                                                             rawWebContext = combinedText;
                                                                             sendSSE({ type: 'status_update', content: "Information exacte confirmée !" });
                                                                             break; // Sortie de boucle victorieuse
@@ -1597,7 +1691,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             let finalContext = "";
             if (localContext) finalContext += localContext;
             if (rawWebContext) {
-                const cleanWebContext = setQueryStep("Gervais en cours (audit web)..."); await runGervaisAuditor(originalPrompt, rawWebContext);
+                setQueryStep("Gervais en cours (audit web)..."); const cleanWebContext = await runGervaisAuditor(originalPrompt, rawWebContext);
                 finalContext = finalContext 
                     ? `${finalContext}\n\n=== Données Web Validées ===\n${cleanWebContext}`
                     : cleanWebContext;
@@ -1630,14 +1724,84 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             
             messages.push({ role: 'user', content: enrichedPrompt });
             
-                        // Appel streaming compatible OpenAI (llama-server)
+                        // Résolution dynamique du serveur IA lié au compte et de l'agent sélectionné
+                        const envLlmUrl = (process.env.OLLAMA_URL || "").trim().replace(/\/+$/, "");
+                        let targetBaseUrl = envLlmUrl || LLAMA_SERVER_URL;
+                        let targetModel = ACTIVE_MODEL;
+                        let targetApiKey = null;
+                        let llmTargetRole = (process.env.ALFRED_LLM_TARGET || "both").trim().toLowerCase();
+
+                        try {
+                            const sess = typeof getSessionFromReq === "function" ? getSessionFromReq(req) : req.alfredSession;
+                            const sub = sess && sess.user && sess.user.googleSub ? sess.user.googleSub : null;
+                            if (sub && typeof loadPairings === "function") {
+                                const pairings = loadPairings();
+                                const userRec = pairings && pairings.users ? pairings.users[sub] : null;
+                                const aiSrv = userRec && userRec.aiServer ? userRec.aiServer : null;
+                                const dedicatedLlmUrl = aiSrv && aiSrv.llmUrl ? String(aiSrv.llmUrl).trim().replace(/\/+$/, "") : "";
+                                const tunnel = (aiSrv && aiSrv.tunnelUrl) || (userRec && userRec.tunnelUrl) || null;
+                                if (aiSrv && aiSrv.enabled) {
+                                    if (dedicatedLlmUrl) {
+                                        targetBaseUrl = dedicatedLlmUrl;
+                                    } else if (!envLlmUrl && tunnel && (typeof isSafePersonalAiUrl !== "function" || isSafePersonalAiUrl(tunnel))) {
+                                        targetBaseUrl = String(tunnel).trim().replace(/\/+$/, "");
+                                    }
+                                    if (aiSrv.targetRole && ["both", "alfred", "gervais"].includes(String(aiSrv.targetRole).toLowerCase())) {
+                                        llmTargetRole = String(aiSrv.targetRole).toLowerCase();
+                                    }
+                                    if (aiSrv.model && String(aiSrv.model).trim()) {
+                                        targetModel = String(aiSrv.model).trim();
+                                    }
+                                    if (aiSrv.apiKeyEncrypted && typeof decryptAiSecret === "function") {
+                                        targetApiKey = decryptAiSecret(aiSrv.apiKeyEncrypted);
+                                    }
+                                }
+                            }
+                        } catch (routeErr) {
+                            console.error("[AI-LINK] Repli configuration base:", routeErr.message);
+                        }
+                        global.activeLlmTargetRole = llmTargetRole;
+
+                        if (typeof selectedSheet === "string" && selectedSheet.startsWith("custom:")) {
+                            const customId = selectedSheet.slice("custom:".length).trim();
+                            try {
+                                const pool = typeof readJsonList === "function" && typeof CUSTOM_ASSISTANTS_PATH !== "undefined"
+                                    ? readJsonList(CUSTOM_ASSISTANTS_PATH)
+                                    : [];
+                                const promptsPool = typeof readJsonList === "function" && typeof CUSTOM_PROMPTS_PATH !== "undefined"
+                                    ? readJsonList(CUSTOM_PROMPTS_PATH)
+                                    : [];
+                                const matchedAsst = Array.isArray(pool) ? pool.find((a) => a && String(a.id) === customId) : null;
+                                if (matchedAsst) {
+                                    const linkedPrompt = matchedAsst.promptId && Array.isArray(promptsPool)
+                                        ? promptsPool.find((p) => p && p.id === matchedAsst.promptId)
+                                        : null;
+                                    const agentPrompt = (linkedPrompt && linkedPrompt.content) || matchedAsst.systemPrompt || matchedAsst.description || "";
+                                    if (agentPrompt) {
+                                        messages.unshift({
+                                            role: "system",
+                                            content: `[Agent actif : ${matchedAsst.name || customId}] ${agentPrompt}`
+                                        });
+                                    }
+                                }
+                            } catch (asstErr) {
+                                console.error("[AI-LINK] Lecture assistant personnalisé:", asstErr.message);
+                            }
+                        }
+
+                        const chatHeaders = { "Content-Type": "application/json" };
+                        if (targetApiKey) {
+                            chatHeaders["Authorization"] = `Bearer ${targetApiKey}`;
+                        }
+
+                        // Appel streaming compatible OpenAI (serveur IA lié ou repli base)
                         if (global.activeQueryAbort?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-                        const finalLlamaResponse = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
+                        const finalLlamaResponse = await fetch(`${targetBaseUrl}/v1/chat/completions`, {
                             signal: global.activeQueryAbort ? global.activeQueryAbort.signal : undefined,
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: chatHeaders,
                             body: JSON.stringify({
-                                model: ACTIVE_MODEL,
+                                model: targetModel,
                                 messages: messages,
                                 stream: true,
                                 temperature: 0.3,
@@ -1703,6 +1867,11 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                             });
                         }
             
+                        if (!fullResponseText || !fullResponseText.trim()) {
+                            const fallbackMsg = "Désolé, je n'ai pas pu générer de texte pour cette réponse. Peux-tu reformuler ou réessayer ?";
+                            fullResponseText = fallbackMsg;
+                            sendSSE({ type: 'token', content: fallbackMsg });
+                        }
                         clearInterval(keepAliveInterval);
             setConvoQueryStatus(conversation_id, { running: false, step: null });
                         sendSSE({ type: 'done' });
@@ -1966,6 +2135,7 @@ async function warmUpOllama() {
 // 6. MOTEUR DE CONSCIENCE (TUNNELS COGNITIFS)
 // ========================================
 const { CuriosityEngine } = require("./curiosity");
+const { InterestEngine } = require("./interest");
 const { ResourceMonitor } = require("./telemetry");
 const { logEvent, getLogs, clearLogs } = require("./logger");
 const AI_PAUSED_FLAG = path.join(__dirname, "data", "ai_paused.flag");
@@ -1990,8 +2160,52 @@ const curiosity = new CuriosityEngine({
     activeModel: ACTIVE_MODEL,
     gpuQueue: cognition.gpuQueue
 });
+const interest = new InterestEngine();
+interest.on("interest:triggered", (item) => {
+    if (typeof isAiPaused === "function" && isAiPaused()) return;
+    console.log("[INTEREST TRIGGER]", item.id, item.followUpQuestion);
+    (async () => {
+        try {
+            const ntfyUrl = process.env.NTFY_URL || (process.env.NTFY_TOPIC ? `https://ntfy.sh/${process.env.NTFY_TOPIC}` : "");
+            if (ntfyUrl && typeof fetch === "function") {
+                await fetch(ntfyUrl, {
+                    method: "POST",
+                    headers: { "Title": "Alfred — Relance Interest" },
+                    body: item.followUpQuestion || item.summary || "Déclencheur Interest"
+                });
+            }
+        } catch (_) {}
+    })();
+    if (typeof appendChatMessage === "function" && item && item.followUpQuestion) {
+        try {
+            const convoId = (item.meta && item.meta.sessionId) || "default";
+            appendChatMessage(convoId, "assistant", item.followUpQuestion);
+        } catch (e) {
+            console.error("[INTEREST CHAT ERROR]", e && e.message ? e.message : e);
+        }
+    }
+});
+interest.startLoop();
+function isWithinSchedule(sched, now = new Date()) {
+  if (!sched || !sched.pauseOutsideSchedule) return true;
+  const parseHM = (str, fallback) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(str || fallback));
+    if (!m) return fallback;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+  const startMin = parseHM(sched.activeHoursStart, 420);
+  const endMin = parseHM(sched.activeHoursEnd, 1410);
+  const curMin = now.getHours() * 60 + now.getMinutes();
+  if (startMin <= endMin) {
+    return curMin >= startMin && curMin <= endMin;
+  }
+  return curMin >= startMin || curMin <= endMin;
+}
+
 setInterval(() => {
     if (isAiPaused()) return;
+    const sched = typeof readResourceSchedule === "function" ? readResourceSchedule() : null;
+    if (!isWithinSchedule(sched) || !alfredCanRunCuriosity(sched)) return;
     curiosity.runIdleCycle(() => Boolean(global.activeQueryStatus && global.activeQueryStatus.running));
 }, 45000);
 
@@ -2008,6 +2222,133 @@ cognition.onThreadComplete = (thread) => {
         } catch (_) {}
     }
 };
+
+
+function alfredParseMinutes(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function alfredIsInWindow(startStr, endStr, nowDate = new Date()) {
+  const s = alfredParseMinutes(startStr);
+  const e = alfredParseMinutes(endStr);
+  if (s === null || e === null) return true;
+  const cur = nowDate.getHours() * 60 + nowDate.getMinutes();
+  if (s <= e) return cur >= s && cur <= e;
+  return cur >= s || cur <= e;
+}
+
+function alfredCanRunCuriosity(sched) {
+  if (!sched) return true;
+  if (sched.curiositySchedule && sched.curiositySchedule.enabled === false) return false;
+  if (sched.curiositySchedule && sched.curiositySchedule.start && sched.curiositySchedule.end) {
+    return alfredIsInWindow(sched.curiositySchedule.start, sched.curiositySchedule.end);
+  }
+  return typeof isWithinSchedule === "function" ? isWithinSchedule(sched) : true;
+}
+
+function alfredCanRunMaintenance(sched) {
+  if (!sched) return true;
+  if (sched.maintenanceSchedule && sched.maintenanceSchedule.enabled === false) return false;
+  if (sched.maintenanceSchedule && sched.maintenanceSchedule.start && sched.maintenanceSchedule.end) {
+    return alfredIsInWindow(sched.maintenanceSchedule.start, sched.maintenanceSchedule.end);
+  }
+  return true;
+}
+
+const RESOURCE_SCHEDULE_FILE = require("path").join(__dirname, "data", "resource_schedule.json");
+function readResourceSchedule() {
+  try {
+    if (!fs.existsSync(RESOURCE_SCHEDULE_FILE)) {
+      return {
+        maxIdleConcurrency: 1,
+        curiosityIntervalMs: 45000,
+        activeHoursStart: "07:00",
+        activeHoursEnd: "23:30",
+        pauseOutsideSchedule: false
+      };
+    }
+    return JSON.parse(fs.readFileSync(RESOURCE_SCHEDULE_FILE, "utf8"));
+  } catch (_) {
+    return {
+      maxIdleConcurrency: 1,
+      curiosityIntervalMs: 45000,
+      activeHoursStart: "07:00",
+      activeHoursEnd: "23:30",
+      pauseOutsideSchedule: false
+    };
+  }
+}
+
+app.get("/api/system-prompt", (req, res) => {
+  try {
+    const content = fs.existsSync(SYSTEM_PROMPT_PATH)
+      ? fs.readFileSync(SYSTEM_PROMPT_PATH, "utf-8")
+      : "Tu es Alfred, un assistant IA précis et serviable.";
+    res.json({ success: true, content });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur lecture system prompt" });
+  }
+});
+
+app.post("/api/system-prompt", (req, res) => {
+  try {
+    const raw = req.body && typeof req.body.content === "string" ? req.body.content : "";
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return res.status(400).json({ success: false, error: "Le system prompt ne peut pas être vide." });
+    }
+    if (raw.length > 32000) {
+      return res.status(400).json({ success: false, error: "Le system prompt dépasse la limite de 32 000 caractères." });
+    }
+    if (fs.existsSync(SYSTEM_PROMPT_PATH)) {
+      fs.copyFileSync(SYSTEM_PROMPT_PATH, `${SYSTEM_PROMPT_PATH}.bak.${Date.now()}.txt`);
+    }
+    fs.writeFileSync(SYSTEM_PROMPT_PATH, raw, "utf8");
+    res.json({ success: true, length: raw.length });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur sauvegarde system prompt" });
+  }
+});
+
+app.get("/api/resources-schedule", (req, res) => {
+  res.json({ success: true, schedule: readResourceSchedule() });
+});
+
+app.post("/api/resources-schedule", requireGoogleSession, (req, res) => {
+  try {
+    const current = readResourceSchedule();
+    const incoming = req.body && typeof req.body === "object" ? req.body : {};
+    const next = {
+      maxIdleConcurrency: Math.min(Math.max(Number(incoming.maxIdleConcurrency ?? current.maxIdleConcurrency) || 1, 1), 4),
+      curiosityIntervalMs: Math.min(Math.max(Number(incoming.curiosityIntervalMs ?? current.curiosityIntervalMs) || 45000, 10000), 600000),
+      activeHoursStart: typeof incoming.activeHoursStart === "string" ? incoming.activeHoursStart : current.activeHoursStart,
+      activeHoursEnd: typeof incoming.activeHoursEnd === "string" ? incoming.activeHoursEnd : current.activeHoursEnd,
+      pauseOutsideSchedule: Boolean(incoming.pauseOutsideSchedule ?? current.pauseOutsideSchedule)
+    };
+    fs.writeFileSync(RESOURCE_SCHEDULE_FILE, JSON.stringify(next, null, 2), "utf8");
+    res.json({ success: true, schedule: next });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur sauvegarde horaire" });
+  }
+});
+
+app.get("/api/interest", (req, res) => {
+    try {
+        const rawStatus = req.query && req.query.status ? String(req.query.status).toLowerCase() : "all";
+        const allowed = new Set(["all", "pending", "fired"]);
+        const status = allowed.has(rawStatus) ? rawStatus : "all";
+        const snapshot = typeof interest !== "undefined" && interest && typeof interest.getSnapshot === "function"
+            ? interest.getSnapshot(status)
+            : { counts: { total: 0, pending: 0, fired: 0 }, items: [] };
+        res.json({ success: true, status, ...snapshot });
+    } catch (e) {
+        res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur lecture Interest" });
+    }
+});
 
 app.get("/api/threads", (req, res) => {
     res.json({ success: true, threads: cognition.listThreads() });
@@ -2028,7 +2369,8 @@ app.post("/api/threads", (req, res) => {
 app.post("/api/threads/stop-all", (req, res) => {
     const stopped = typeof cognition !== "undefined" ? cognition.stopAll() : 0;
     if (typeof curiosity !== "undefined") curiosity.purgeRecentUnconsolidated();
-    logEvent("WARN", "STOP", "Interruption manuelle déclenchée par l utilisateur", { conversationId: conversationId || null });
+    const stopConvoId = (req.body && req.body.conversationId) || null;
+    logEvent("WARN", "STOP", "Interruption manuelle déclenchée par l utilisateur", { conversationId: stopConvoId });
     if (global.activeQueryAbort) {
         try { global.activeQueryAbort.abort(); } catch (_) {}
         global.activeQueryAbort = null;
@@ -2273,37 +2615,6 @@ app.get("/api/me", requireGoogleSession, (req, res) => {
     return res.json({ success: true, account: sanitizeAccountForClient(record) });
 });
 
-app.patch("/api/me/profile", rateLimitAuth, requireGoogleSession, (req, res) => {
-    const sub = req.alfredSession.user.googleSub;
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    const pairings = loadPairings();
-    const current = normalizeUserAccount(pairings.users[sub], null, null);
-
-    if (typeof body.displayName === "string") {
-        current.profile.displayName = body.displayName.trim().slice(0, 80);
-    }
-    if (typeof body.locale === "string") {
-        current.profile.locale = body.locale.trim().slice(0, 20);
-    }
-    if (typeof body.timezone === "string") {
-        current.profile.timezone = body.timezone.trim().slice(0, 64);
-    }
-    if (typeof body.bio === "string") {
-        current.profile.bio = body.bio.trim().slice(0, 300);
-    }
-    if (body.preferences && typeof body.preferences === "object" && !Array.isArray(body.preferences)) {
-        current.profile.preferences = Object.assign({}, current.profile.preferences, body.preferences);
-    }
-    if (body.extensions && typeof body.extensions === "object" && !Array.isArray(body.extensions)) {
-        current.extensions = Object.assign({}, current.extensions, body.extensions);
-    }
-
-    current.updatedAt = new Date().toISOString();
-    pairings.users[sub] = current;
-    savePairings(pairings);
-
-    return res.json({ success: true, account: sanitizeAccountForClient(current) });
-});
 
 app.post("/api/me/memory/reset", rateLimitAuth, (req, res) => {
   const sess = req.alfredSession;
@@ -2318,52 +2629,75 @@ app.post("/api/me/memory/reset", rateLimitAuth, (req, res) => {
   }
 });
 
-app.post("/api/me/ai-server", rateLimitAuth, requireGoogleSession, (req, res) => {
+app.post("/api/me/secondary-memory/reset", rateLimitAuth, requireGoogleSession, (req, res) => {
+  try {
     const sub = req.alfredSession.user.googleSub;
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    const targetUrl = body.tunnelUrl || body.aiServerUrl;
-
-    if (!isSafePersonalAiUrl(targetUrl)) {
-        return res.status(400).json({
-            success: false,
-            error: "URL du serveur IA invalide : HTTPS public obligatoire, sans identifiants ni adresse locale/interne."
-        });
+    const dataDir = path.join(__dirname, "data");
+    const clearedFiles = [];
+    for (const [fname, emptyVal] of [
+      ["historique_chat.csv", ""],
+      ["messages.csv", ""],
+      ["threads.json", "{}\n"]
+    ]) {
+      const fpath = path.join(dataDir, fname);
+      if (fs.existsSync(fpath)) {
+        fs.writeFileSync(fpath, emptyVal, "utf8");
+        clearedFiles.push(fname);
+      }
     }
 
-    const cleanUrl = new URL(String(targetUrl).trim()).toString().replace(/\/+$/, "");
-    const pairings = loadPairings();
-    const current = normalizeUserAccount(pairings.users[sub], null, null);
-    const nowIso = new Date().toISOString();
+    let clearedCognitiveThreads = 0;
+    if (typeof cognition !== "undefined" && cognition) {
+      if (cognition.threads instanceof Map) {
+        clearedCognitiveThreads = cognition.threads.size;
+      } else if (Array.isArray(cognition.threads)) {
+        clearedCognitiveThreads = cognition.threads.length;
+      } else if (cognition.threads && typeof cognition.threads === "object") {
+        clearedCognitiveThreads = Object.keys(cognition.threads).length;
+      }
+      if (typeof cognition.stopAll === "function") {
+        try { cognition.stopAll(); } catch (_) {}
+      } else if (cognition.threads instanceof Map) {
+        cognition.threads.clear();
+      }
+      if (typeof cognition.save === "function") {
+        try { cognition.save(); } catch (_) {}
+      }
+    }
 
-    current.tunnelUrl = cleanUrl;
-    current.aiServer.tunnelUrl = cleanUrl;
-    if (typeof body.provider === "string" && body.provider.trim()) {
-        current.aiServer.provider = body.provider.trim().slice(0, 40);
-    }
-    if (typeof body.model === "string") {
-        current.aiServer.model = body.model.trim().slice(0, 100);
-    }
-    if (body.redirectMode === "direct-https" || body.redirectMode === "proxy") {
-        current.aiServer.redirectMode = body.redirectMode;
-    }
-    if (typeof body.apiKey === "string" && body.apiKey.trim()) {
-        const encrypted = encryptAiSecret(body.apiKey.trim());
-        if (!encrypted) {
-            return res.status(503).json({
-                success: false,
-                error: "Chiffrement indisponible : clé secrète serveur non configurée."
-            });
+    let tunnelCleared = false;
+    if (sub && typeof loadPairings === "function" && typeof savePairings === "function") {
+      const pairings = loadPairings();
+      if (pairings && pairings.users && pairings.users[sub]) {
+        const current = typeof normalizeUserAccount === "function"
+          ? normalizeUserAccount(pairings.users[sub], null, null)
+          : pairings.users[sub];
+        current.tunnelUrl = null;
+        if (current.aiServer && typeof current.aiServer === "object") {
+          current.aiServer.enabled = false;
+          current.aiServer.tunnelUrl = null;
+          current.aiServer.updatedAt = new Date().toISOString();
         }
-        current.aiServer.apiKeyEncrypted = encrypted;
+        current.updatedAt = new Date().toISOString();
+        pairings.users[sub] = current;
+        savePairings(pairings);
+        tunnelCleared = true;
+      }
     }
-    current.aiServer.updatedAt = nowIso;
-    current.updatedAt = nowIso;
 
-    pairings.users[sub] = current;
-    savePairings(pairings);
-
-    return res.json({ success: true, account: sanitizeAccountForClient(current) });
+    return res.json({
+      success: true,
+      clearedFiles,
+      clearedCognitiveThreads,
+      tunnelCleared,
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
 });
+
+
 // === END ALFRED USER ACCOUNT & AI SERVER MODULE ===
 
 // === ALFRED ACCOUNT & OPTIONAL AI LINK MODULE ===
@@ -2413,6 +2747,24 @@ function encryptAiSecret(plainText) {
         tag: tag.toString("base64"),
         data: enc.toString("base64")
     };
+}
+
+function decryptAiSecret(payload) {
+    if (!payload || typeof payload !== "string") return null;
+    const key = typeof getAccountCipherKey === "function" ? getAccountCipherKey() : null;
+    if (!key) return null;
+    try {
+        const parts = payload.split(":");
+        if (parts.length !== 3) return null;
+        const iv = Buffer.from(parts[0], "base64");
+        const tag = Buffer.from(parts[1], "base64");
+        const enc = Buffer.from(parts[2], "base64");
+        const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+        decipher.setAuthTag(tag);
+        return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+    } catch (_) {
+        return null;
+    }
 }
 
 function hasAiSecretConfigured(secretObj) {
@@ -2484,6 +2836,9 @@ function normalizeUserAccount(existing, profile, defaultTunnelUrl) {
         aiServer: {
             enabled: typeof prevAi.enabled === "boolean" ? prevAi.enabled : Boolean(resolvedTunnel),
             tunnelUrl: prevAi.tunnelUrl || resolvedTunnel || null,
+            mainUrl: prevAi.mainUrl || prevAi.tunnelUrl || resolvedTunnel || null,
+            alfredUrl: prevAi.alfredUrl || null,
+            gervaisUrl: prevAi.gervaisUrl || null,
             provider: prevAi.provider || "custom-https",
             model: prevAi.model || "",
             redirectMode: prevAi.redirectMode || "direct-https",
@@ -2511,6 +2866,9 @@ function sanitizeAccountForClient(record) {
         aiServer: {
             enabled: acc.aiServer.enabled,
             tunnelUrl: acc.aiServer.tunnelUrl,
+            mainUrl: acc.aiServer.mainUrl || acc.aiServer.tunnelUrl || null,
+            alfredUrl: acc.aiServer.alfredUrl || null,
+            gervaisUrl: acc.aiServer.gervaisUrl || null,
             provider: acc.aiServer.provider,
             model: acc.aiServer.model,
             redirectMode: acc.aiServer.redirectMode,
@@ -2581,7 +2939,39 @@ app.post("/api/me/ai-server", rateLimitAuth, requireGoogleSession, (req, res) =>
         return res.json({ success: true, account: sanitizeAccountForClient(current) });
     }
 
-    const rawUrl = body.tunnelUrl || body.aiServerUrl || current.aiServer.tunnelUrl || current.tunnelUrl;
+    const isValidNodeEndpoint = (u) => {
+        if (!u || typeof u !== "string") return false;
+        const s = u.trim();
+        if (!s) return false;
+        try {
+            const parsed = new URL(s);
+            if (!["http:", "https:"].includes(parsed.protocol)) return false;
+            if (parsed.username || parsed.password) return false;
+            return true;
+        } catch (_) {
+            return false;
+        }
+    };
+
+    const rawMain = body.mainUrl !== undefined ? String(body.mainUrl || "").trim() : (body.tunnelUrl || body.aiServerUrl || "");
+    const rawAlfred = body.alfredUrl !== undefined ? String(body.alfredUrl || "").trim() : null;
+    const rawGervais = body.gervaisUrl !== undefined ? String(body.gervaisUrl || "").trim() : null;
+
+    if (rawAlfred !== null && rawAlfred !== "") {
+        if (!isValidNodeEndpoint(rawAlfred)) {
+            return res.status(400).json({ success: false, error: "URL du nœud Alfred invalide (http/https requis, sans identifiants)." });
+        }
+        current.aiServer.alfredUrl = new URL(rawAlfred).toString().replace(/\/+$/, "");
+    }
+    if (rawGervais !== null && rawGervais !== "") {
+        if (!isValidNodeEndpoint(rawGervais)) {
+            return res.status(400).json({ success: false, error: "URL du nœud Gervais invalide (http/https requis, sans identifiants)." });
+        }
+        current.aiServer.gervaisUrl = new URL(rawGervais).toString().replace(/\/+$/, "");
+    }
+
+    const effectiveMainRaw = rawMain || current.aiServer.mainUrl || current.aiServer.tunnelUrl || current.tunnelUrl;
+    const rawUrl = effectiveMainRaw;
     if (!isSafePersonalAiUrl(rawUrl)) {
         return res.status(400).json({
             success: false,
@@ -2593,6 +2983,7 @@ app.post("/api/me/ai-server", rateLimitAuth, requireGoogleSession, (req, res) =>
     current.aiServer.enabled = true;
     current.tunnelUrl = cleanUrl;
     current.aiServer.tunnelUrl = cleanUrl;
+    current.aiServer.mainUrl = cleanUrl;
 
     if (typeof body.provider === "string" && body.provider.trim()) {
         current.aiServer.provider = body.provider.trim().slice(0, 40);
@@ -2649,261 +3040,118 @@ app.post("/api/me/devices/touch", rateLimitAuth, requireGoogleSession, (req, res
     return res.json({ success: true, device: current.devices[deviceId], account: sanitizeAccountForClient(current) });
 });
 
-app.get(["/account", "/link"], requireGoogleSession, (req, res) => {
-    res.type("html").send(`<!doctype html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Compte & Liaison IA — Alfred</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 780px; margin: 2rem auto; padding: 0 1rem; background: #0f172a; color: #e2e8f0; line-height: 1.5; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }
-    h1, h2 { margin-top: 0; color: #f8fafc; }
-    label { display: block; margin-top: 0.75rem; font-size: 0.9rem; color: #cbd5e1; }
-    input, select, textarea { width: 100%; box-sizing: border-box; margin-top: 0.3rem; padding: 0.55rem 0.7rem; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
-    .row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem; }
-    button { padding: 0.6rem 1rem; border-radius: 6px; border: 0; cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; }
-    button.secondary { background: #334155; color: #e2e8f0; }
-    .status { margin-top: 0.75rem; font-size: 0.9rem; color: #93c5fd; }
-    .muted { color: #94a3b8; font-size: 0.85rem; }
-    code { background: #0f172a; padding: 0.15rem 0.35rem; border-radius: 4px; }
-  </style>
-</head>
-<body>
-  <h1>Compte personnel & Liaison serveur IA</h1>
-  <p class="muted">Gérez votre profil, activez ou non le module IA personnel, et relancez la liaison depuis cet appareil ou un autre appareil connecté à votre compte Google.</p>
 
-  <div class="card">
-    <h2>1. Identité & Profil</h2>
-    <div id="identitySummary" class="muted">Chargement...</div>
-    <label>Nom affiché <input id="displayName" type="text" maxlength="80" /></label>
-    <label>Langue <input id="locale" type="text" placeholder="fr-CA" maxlength="20" /></label>
-    <label>Fuseau horaire <input id="timezone" type="text" placeholder="America/Toronto" maxlength="64" /></label>
-    <label>Notes / Profil <textarea id="bio" rows="2" maxlength="300"></textarea></label>
-    <div class="row">
-      <button id="saveProfileBtn" type="button">Enregistrer le profil</button>
-    </div>
-    <div id="profileStatus" class="status"></div>
-  </div>
-
-  <div class="card">
-    <h2>2. Module IA personnel (optionnel)</h2>
-    <p class="muted">Vous pouvez garder le module IA désactivé ou l'associer à une URL HTTPS publique vers votre propre serveur IA.</p>
-    <label><input id="aiEnabled" type="checkbox" style="width:auto;margin-right:0.4rem;" /> Activer le module IA personnel</label>
-    <label>URL HTTPS du serveur IA / tunnel <input id="tunnelUrl" type="url" placeholder="https://mon-serveur-ia.exemple.com" /></label>
-    <label>Fournisseur <input id="provider" type="text" placeholder="custom-https" maxlength="40" /></label>
-    <label>Modèle par défaut <input id="model" type="text" placeholder="optionnel" maxlength="100" /></label>
-    <label>Clé API / jeton d'accès (optionnel, chiffrée côté serveur) <input id="apiKey" type="password" placeholder="Laisser vide pour conserver ou ne pas définir" autocomplete="off" /></label>
-    <div class="row">
-      <button id="saveAiBtn" type="button">Lier / Mettre à jour le module IA</button>
-      <button id="disableAiBtn" type="button" class="secondary">Désactiver le module IA</button>
-      <button id="toggleLinkCodeBtn" type="button" class="secondary">Afficher le code de liaison</button>
-      <button id="copyLinkCodeBtn" type="button" class="secondary">Copier le code</button>
-      <button id="resetMemoryBtn" type="button" class="secondary">Réinitialiser la mémoire système</button>
-    </div>
-    <div id="aiStatus" class="status"></div>
-    <pre id="aiLinkCodeBlock" style="display:none;white-space:pre-wrap;word-break:break-word;padding:0.75rem;border-radius:6px;margin-top:0.75rem;font-size:0.85rem;"></pre>
-    <div id="memoryResetStatus" class="status" style="margin-top:0.5rem;"></div>
-  </div>
-
-  <div class="card">
-    <h2>3. Liaison multi-appareil (relançable à tout moment)</h2>
-    <p class="muted">Enregistrez ou actualisez la liaison de cet appareil (ou d'un autre appareil) avec votre compte.</p>
-    <label>Nom de cet appareil (optionnel) <input id="deviceLabel" type="text" placeholder="Ex. Téléphone, PC bureau, Tablette" maxlength="60" /></label>
-    <div class="row">
-      <button id="linkDeviceBtn" type="button">Lancer / Actualiser la liaison de cet appareil</button>
-      <a href="/" class="secondary" style="padding:0.6rem 1rem;border-radius:6px;text-decoration:none;display:inline-block;">Retour à l'accueil</a>
-    </div>
-    <div id="deviceStatus" class="status"></div>
-    <div id="devicesList" class="muted" style="margin-top:0.75rem;"></div>
-  </div>
-
-  <script>
-    async function loadMe() {
-      const res = await fetch("/api/me", { credentials: "include" });
-      const data = await res.json();
-      if (!data.success || !data.account) return;
-      const acc = data.account;
-      document.getElementById("identitySummary").innerHTML =
-        "Connecté en tant que <strong>" + (acc.email || acc.googleSub) + "</strong> · ID <code>" + acc.googleSub + "</code>";
-      document.getElementById("displayName").value = acc.profile.displayName || "";
-      document.getElementById("locale").value = acc.profile.locale || "";
-      document.getElementById("timezone").value = acc.profile.timezone || "";
-      document.getElementById("bio").value = acc.profile.bio || "";
-      document.getElementById("aiEnabled").checked = Boolean(acc.aiServer && acc.aiServer.enabled);
-      document.getElementById("tunnelUrl").value = (acc.aiServer && acc.aiServer.tunnelUrl) || acc.tunnelUrl || "";
-      document.getElementById("provider").value = (acc.aiServer && acc.aiServer.provider) || "custom-https";
-      document.getElementById("model").value = (acc.aiServer && acc.aiServer.model) || "";
-
-      const devs = Object.values(acc.devices || {});
-      document.getElementById("devicesList").innerHTML = devs.length
-        ? "Appareils enregistrés : " + devs.map(d => "<code>" + (d.label || d.id) + "</code> (" + (d.lastSeenAt || "").slice(0, 19) + ")").join(", ")
-        : "Aucun appareil explicitement enregistré pour l'instant.";
-    }
-
-    document.getElementById("saveProfileBtn").addEventListener("click", async () => {
-      const res = await fetch("/api/me/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          displayName: document.getElementById("displayName").value,
-          locale: document.getElementById("locale").value,
-          timezone: document.getElementById("timezone").value,
-          bio: document.getElementById("bio").value
-        })
-      });
-      const data = await res.json();
-      document.getElementById("profileStatus").textContent = data.success ? "Profil enregistré." : (data.error || "Erreur.");
-      if (data.success) loadMe();
-    });
-
-    document.getElementById("saveAiBtn").addEventListener("click", async () => {
-      const payload = {
-        enabled: true,
-        tunnelUrl: document.getElementById("tunnelUrl").value,
-        provider: document.getElementById("provider").value,
-        model: document.getElementById("model").value
-      };
-      const apiKeyVal = document.getElementById("apiKey").value;
-      if (apiKeyVal.trim()) payload.apiKey = apiKeyVal.trim();
-
-      const res = await fetch("/api/me/ai-server", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      document.getElementById("apiKey").value = "";
-      document.getElementById("aiStatus").textContent = data.success ? "Module IA lié et enregistré." : (data.error || "Erreur.");
-      if (data.success) loadMe();
-    });
-
-    document.getElementById("disableAiBtn").addEventListener("click", async () => {
-      const res = await fetch("/api/me/ai-server", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ enabled: false, clear: true })
-      });
-      const data = await res.json();
-      document.getElementById("aiStatus").textContent = data.success ? "Module IA désactivé." : (data.error || "Erreur.");
-      if (data.success) loadMe();
-    });
-
-    function buildLinkCodeSnippet() {
-    const config = {
-      enabled: Boolean(document.getElementById("aiEnabled").checked),
-      tunnelUrl: document.getElementById("tunnelUrl").value.trim(),
-      provider: document.getElementById("provider").value.trim() || "custom-https",
-      model: document.getElementById("model").value.trim() || undefined
-    };
-    return JSON.stringify(config, null, 2);
+const pendingAccountLinkTokens = new Map();
+function pruneExpiredLinkTokens() {
+  const now = Date.now();
+  for (const [k, v] of pendingAccountLinkTokens.entries()) {
+    if (!v || v.expiresAt <= now || v.used) pendingAccountLinkTokens.delete(k);
   }
+}
 
-  function refreshLinkCodePreview() {
-    const block = document.getElementById("aiLinkCodeBlock");
-    if (block) block.textContent = buildLinkCodeSnippet();
+app.post("/api/me/link-token", rateLimitAuth, requireGoogleSession, (req, res) => {
+  pruneExpiredLinkTokens();
+  const sub = req.alfredSession.user.googleSub;
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const pairings = loadPairings();
+  const current = normalizeUserAccount(pairings.users[sub], null, null);
+  const rawUrl = body.tunnelUrl || current.aiServer.tunnelUrl || current.tunnelUrl || "https://alfred-majordom.site";
+  if (!isSafePersonalAiUrl(rawUrl)) {
+    return res.status(400).json({
+      success: false,
+      error: "URL invalide : HTTPS public obligatoire, sans identifiants ni adresse locale/interne."
+    });
   }
-
-  document.getElementById("toggleLinkCodeBtn").addEventListener("click", () => {
-    const block = document.getElementById("aiLinkCodeBlock");
-    const btn = document.getElementById("toggleLinkCodeBtn");
-    const show = block.style.display === "none";
-    if (show) refreshLinkCodePreview();
-    block.style.display = show ? "block" : "none";
-    btn.textContent = show ? "Masquer le code de liaison" : "Afficher le code de liaison";
+  const cleanUrl = new URL(String(rawUrl).trim()).toString().replace(/\/+$/, "");
+  const provider = typeof body.provider === "string" && body.provider.trim() ? body.provider.trim().slice(0, 40) : (current.aiServer.provider || "custom-https");
+  const model = typeof body.model === "string" ? body.model.trim().slice(0, 80) : (current.aiServer.model || "");
+  const token = "alfred_lnk_" + crypto.randomBytes(18).toString("hex");
+  const expiresAt = Date.now() + 15 * 60 * 1000;
+  pendingAccountLinkTokens.set(token, {
+    sub,
+    tunnelUrl: cleanUrl,
+    provider,
+    model,
+    expiresAt,
+    used: false
   });
-
-  const resetMemBtn = document.getElementById("resetMemoryBtn");
-  if (resetMemBtn) {
-    resetMemBtn.addEventListener("click", async () => {
-      const ok = window.confirm("Effacer la mémoire facultative (synthèses, archives, historique, buffers) tout en conservant les clés et configurations ?");
-      if (!ok) return;
-      const st = document.getElementById("memoryResetStatus");
-      if (st) st.textContent = "Réinitialisation de la mémoire en cours...";
-      try {
-        const resp = await fetch("/api/me/memory/reset", { method: "POST" });
-        const data = await resp.json();
-        if (!resp.ok || !data.success) {
-          throw new Error(data.error || "Échec de la réinitialisation");
-        }
-        if (st) {
-          st.textContent = "Mémoire facultative réinitialisée (clés et configurations conservées).";
-        }
-      } catch (e) {
-        if (st) st.textContent = "Erreur : " + e.message;
-      }
-    });
-  }
-
-  document.getElementById("copyLinkCodeBtn").addEventListener("click", async () => {
-    const btn = document.getElementById("copyLinkCodeBtn");
-    const text = buildLinkCodeSnippet();
-    refreshLinkCodePreview();
+  const rawLlmUrl = typeof body.llmUrl === "string" ? body.llmUrl.trim() : "";
+  let cleanLlmUrl = "";
+  if (rawLlmUrl) {
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
+      const parsedLlm = new URL(rawLlmUrl);
+      if (parsedLlm.protocol === "http:" || parsedLlm.protocol === "https:") {
+        cleanLlmUrl = parsedLlm.toString().replace(/\/+$/, "");
       }
-      btn.textContent = "Copié ✓";
-      setTimeout(() => { btn.textContent = "Copier le code"; }, 1500);
-    } catch (_) {
-      btn.textContent = "Erreur";
-      setTimeout(() => { btn.textContent = "Copier le code"; }, 1500);
-    }
+    } catch (_) {}
+  }
+  const targetRole = ["both", "alfred", "gervais"].includes(body.targetRole) ? body.targetRole : "both";
+  const distro = body.distro === "arch" ? "arch" : "debian";
+  const bgMode = body.bgMode === "foreground" ? "foreground" : "service";
+
+  const baseOrigin = (process.env.PUBLIC_BASE_URL || ("https://" + (req.get("host") || "alfred-majordom.site"))).replace(/\/+$/, "");
+  const pkgCmd = distro === "arch" ? "sudo pacman -Syu --needed curl" : "sudo apt-get update && sudo apt-get install -y curl";
+  const envPrefix = cleanLlmUrl ? `OLLAMA_URL="${cleanLlmUrl}" ALFRED_LLM_TARGET="${targetRole}" ` : `ALFRED_LLM_TARGET="${targetRole}" `;
+  const claimReq = `${envPrefix}curl -sS -X POST "${baseOrigin}/api/link/claim" -H "Content-Type: application/json" -d '{"token":"${token}","tunnelUrl":"${cleanUrl}"}'`;
+  const claimCommand = bgMode === "service"
+    ? `${pkgCmd} && ${claimReq} && mkdir -p ~/.config/systemd/user && cat <<'EOF' > ~/.config/systemd/user/alfred-link.service\n[Unit]\nDescription=Alfred AI Link\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=OLLAMA_URL=${cleanLlmUrl}\nEnvironment=ALFRED_LLM_TARGET=${targetRole}\nExecStart=/bin/sh -c '${claimReq}'\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now alfred-link.service`
+    : `${pkgCmd} && ${claimReq}`;
+
+  return res.json({
+    success: true,
+    token,
+    tunnelUrl: cleanUrl,
+    llmUrl: cleanLlmUrl || null,
+    targetRole,
+    distro,
+    bgMode,
+    expiresAt: new Date(expiresAt).toISOString(),
+    claimCommand
   });
-
-  document.getElementById("linkDeviceBtn").addEventListener("click", async () => {
-      const res = await fetch("/api/me/devices/touch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ label: document.getElementById("deviceLabel").value })
-      });
-      const data = await res.json();
-      document.getElementById("deviceStatus").textContent = data.success ? "Liaison de l'appareil mise à jour." : (data.error || "Erreur.");
-      if (data.success) loadMe();
-    });
-
-    loadMe();
-  </script>
-</body>
-</html>`);
 });
-// === END ALFRED ACCOUNT & OPTIONAL AI LINK MODULE ===
 
-// === CURIOSITY ENGINE (READ-ONLY STATE PREVIEW) ===
-const { CuriosityEngine: PotCuriosityEngine } = require("./curiosity-engine");
-
-const CURIOSITY_DATA_DIR = path.join(__dirname, "data", "curiosity");
-
-function resolveCuriosityScopeId(req) {
-  const scopeParam = typeof req.query.scope === "string" ? req.query.scope.trim() : "";
-  if (scopeParam === "common") return "common-core";
-  const sess = req.alfredSession || null;
-  if (sess && sess.workspaceId) return String(sess.workspaceId);
-  return "common-core";
-}
-
-function loadCuriosityEngineForScope(scopeId) {
-  const safeId = String(scopeId || "common-core").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const file = path.join(CURIOSITY_DATA_DIR, `${safeId}.json`);
-  return { scopeId: safeId, file, engine: PotCuriosityEngine.loadFromFile(file) };
-}
-
-const { CommonPotPolicy } = require("./common-pot");
-const curiosityPot = new CommonPotPolicy(path.join(__dirname, "data", "curiosity-pot"));
+app.post("/api/link/claim", rateLimitAuth, (req, res) => {
+  pruneExpiredLinkTokens();
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const token = String(body.token || "").trim();
+  const entry = pendingAccountLinkTokens.get(token);
+  if (!entry || entry.used || entry.expiresAt <= Date.now()) {
+    return res.status(400).json({ success: false, error: "Clé de liaison invalide ou expirée." });
+  }
+  const candidateUrl = body.tunnelUrl || entry.tunnelUrl;
+  if (!isSafePersonalAiUrl(candidateUrl)) {
+    return res.status(400).json({
+      success: false,
+      error: "URL du serveur IA invalide : HTTPS public obligatoire."
+    });
+  }
+  const cleanUrl = new URL(String(candidateUrl).trim()).toString().replace(/\/+$/, "");
+  const pairings = loadPairings();
+  const current = normalizeUserAccount(pairings.users[entry.sub], null, null);
+  const nowIso = new Date().toISOString();
+  current.tunnelUrl = cleanUrl;
+  current.aiServer = {
+    enabled: true,
+    tunnelUrl: cleanUrl,
+    provider: typeof body.provider === "string" && body.provider.trim() ? body.provider.trim().slice(0, 40) : entry.provider,
+    model: typeof body.model === "string" ? body.model.trim().slice(0, 80) : entry.model,
+    redirectMode: "direct-https",
+    apiKeyEncrypted: typeof body.apiKey === "string" && body.apiKey.trim() && typeof encryptAiSecret === "function"
+      ? encryptAiSecret(body.apiKey.trim())
+      : current.aiServer.apiKeyEncrypted,
+    updatedAt: nowIso
+  };
+  current.updatedAt = nowIso;
+  pairings.users[entry.sub] = current;
+  savePairings(pairings);
+  entry.used = true;
+  pendingAccountLinkTokens.delete(token);
+  return res.json({
+    success: true,
+    message: "Liaison enregistrée et activée sur le compte.",
+    account: sanitizeAccountForClient(current)
+  });
+});
 
 app.post("/api/curiosity/resolve", (req, res) => {
   try {
@@ -3287,6 +3535,231 @@ app.post("/api/session/logout", rateLimitAuth, (req, res) => {
     if (sess) { activeSessions.delete(sess.sid); saveSessionsToDisk(); }
     res.setHeader("Set-Cookie", SESSION_COOKIE_NAME + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
     return res.json({ success: true });
+});
+
+app.post("/api/session/set-sid", rateLimitAuth, (req, res) => {
+    const sid = req.body && typeof req.body.sid === "string" ? req.body.sid.trim() : "";
+    if (!sid || sid.length < 16 || sid.length > 256 || !/^[a-zA-Z0-9._-]+$/.test(sid)) {
+        return res.status(400).json({ success: false, error: "Format de SID invalide." });
+    }
+    if (typeof loadSessionsFromDisk === "function" && activeSessions.size === 0) {
+        try { loadSessionsFromDisk(); } catch (_) {}
+    }
+    const sess = activeSessions.get(sid);
+    if (!sess) {
+        return res.status(404).json({ success: false, error: "SID introuvable dans les sessions actives." });
+    }
+    if (Date.now() > sess.expiresAt) {
+        activeSessions.delete(sid);
+        if (typeof saveSessionsToDisk === "function") {
+            try { saveSessionsToDisk(); } catch (_) {}
+        }
+        return res.status(401).json({ success: false, error: "Cette session (SID) est expirée." });
+    }
+    const baseUrl = process.env.APP_BASE_URL || "https://alfred-majordom.site";
+    const isHttps = baseUrl.startsWith("https://") || req.secure || req.headers["x-forwarded-proto"] === "https";
+    const maxAgeSec = Math.max(60, Math.floor((sess.expiresAt - Date.now()) / 1000));
+    const cookieParts = [
+        SESSION_COOKIE_NAME + "=" + encodeURIComponent(sid),
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Max-Age=" + maxAgeSec
+    ];
+    if (isHttps) cookieParts.push("Secure");
+    res.setHeader("Set-Cookie", cookieParts.join("; "));
+    return res.json({
+        success: true,
+        user: sess.user || null,
+        expiresAt: sess.expiresAt
+    });
+});
+
+
+
+const _customPath = require("path");
+const CUSTOM_PROMPTS_PATH = _customPath.join(__dirname, "data", "custom_prompts.json");
+const CUSTOM_ASSISTANTS_PATH = _customPath.join(__dirname, "data", "custom_assistants.json");
+
+function readJsonList(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeJsonList(filePath, list) {
+  fs.mkdirSync(_customPath.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(list, null, 2), "utf8");
+}
+
+app.get("/api/custom-prompts", (req, res) => {
+  res.json({ success: true, prompts: readJsonList(CUSTOM_PROMPTS_PATH) });
+});
+
+app.post("/api/custom-prompts", (req, res) => {
+  const { id, name, content } = req.body || {};
+  const cleanName = String(name || "").trim();
+  const cleanContent = String(content || "").trim();
+  if (!cleanName || !cleanContent) {
+    return res.status(400).json({ success: false, error: "Nom et contenu requis." });
+  }
+  const list = readJsonList(CUSTOM_PROMPTS_PATH);
+  if (id) {
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx !== -1) {
+      list[idx] = { ...list[idx], name: cleanName, content: cleanContent, updatedAt: new Date().toISOString() };
+      writeJsonList(CUSTOM_PROMPTS_PATH, list);
+      return res.json({ success: true, prompt: list[idx], prompts: list });
+    }
+  }
+  const item = {
+    id: "sp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+    name: cleanName,
+    content: cleanContent,
+    updatedAt: new Date().toISOString()
+  };
+  list.push(item);
+  writeJsonList(CUSTOM_PROMPTS_PATH, list);
+  res.json({ success: true, prompt: item, prompts: list });
+});
+
+app.delete("/api/custom-prompts/:id", (req, res) => {
+  const id = req.params.id;
+  const list = readJsonList(CUSTOM_PROMPTS_PATH).filter((p) => p.id !== id);
+  writeJsonList(CUSTOM_PROMPTS_PATH, list);
+  res.json({ success: true, prompts: list });
+});
+
+app.get("/api/custom-assistants", (req, res) => {
+  res.json({ success: true, assistants: readJsonList(CUSTOM_ASSISTANTS_PATH) });
+});
+
+app.post("/api/custom-assistants", (req, res) => {
+  const { id, name, description, promptId, systemPrompt } = req.body || {};
+  const cleanName = String(name || "").trim();
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: "Nom d'assistant requis." });
+  }
+  const list = readJsonList(CUSTOM_ASSISTANTS_PATH);
+  const payload = {
+    name: cleanName,
+    description: String(description || "").trim(),
+    promptId: promptId || "",
+    systemPrompt: String(systemPrompt || "").trim(),
+    updatedAt: new Date().toISOString()
+  };
+  if (id) {
+    const idx = list.findIndex((a) => a.id === id);
+    if (idx !== -1) {
+      list[idx] = { ...list[idx], ...payload };
+      writeJsonList(CUSTOM_ASSISTANTS_PATH, list);
+      return res.json({ success: true, assistant: list[idx], assistants: list });
+    }
+  }
+  const item = {
+    id: "as_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+    ...payload
+  };
+  list.push(item);
+  writeJsonList(CUSTOM_ASSISTANTS_PATH, list);
+  res.json({ success: true, assistant: item, assistants: list });
+});
+
+app.delete("/api/custom-assistants/:id", (req, res) => {
+  const id = req.params.id;
+  const list = readJsonList(CUSTOM_ASSISTANTS_PATH).filter((a) => a.id !== id);
+  writeJsonList(CUSTOM_ASSISTANTS_PATH, list);
+  res.json({ success: true, assistants: list });
+});
+
+app.get("/api/resource-schedule", (req, res) => {
+  try {
+    const sched = typeof readResourceSchedule === "function" ? readResourceSchedule() : {};
+    res.json({ success: true, schedule: sched });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.put("/api/resource-schedule", requireGoogleSession, (req, res) => {
+  try {
+    const dataDir = require("path").join(__dirname, "data");
+    if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+    const current = typeof readResourceSchedule === "function" ? readResourceSchedule() : {};
+    const body = req.body || {};
+    const nextSchedule = {
+      ...current,
+      totalMemoryGb: Number(body.totalMemoryGb ?? current.totalMemoryGb ?? 16),
+      userSystemMemoryGb: Number(body.userSystemMemoryGb ?? current.userSystemMemoryGb ?? 6),
+      globalSystemMemoryGb: Number(body.globalSystemMemoryGb ?? current.globalSystemMemoryGb ?? 6),
+      cpuLimitPercent: Number(body.cpuLimitPercent ?? current.cpuLimitPercent ?? 70),
+      communitySharePercent: Math.min(Math.max(Number(body.communitySharePercent ?? current.communitySharePercent ?? 25), 0), 100),
+      maxIdleConcurrency: Number(body.maxIdleConcurrency ?? current.maxIdleConcurrency ?? 1),
+      curiosityIntervalMs: Number(body.curiosityIntervalMs ?? current.curiosityIntervalMs ?? 45000),
+      activeHoursStart: String(body.activeHoursStart || current.activeHoursStart || "07:00"),
+      activeHoursEnd: String(body.activeHoursEnd || current.activeHoursEnd || "23:30"),
+      curiositySchedule: {
+        enabled: Boolean(body.curiositySchedule?.enabled ?? true),
+        start: String(body.curiositySchedule?.start || current.curiositySchedule?.start || "08:00"),
+        end: String(body.curiositySchedule?.end || current.curiositySchedule?.end || "22:00")
+      },
+      maintenanceSchedule: {
+        enabled: Boolean(body.maintenanceSchedule?.enabled ?? true),
+        start: String(body.maintenanceSchedule?.start || current.maintenanceSchedule?.start || "02:00"),
+        end: String(body.maintenanceSchedule?.end || current.maintenanceSchedule?.end || "04:00")
+      }
+    };
+    const targetFile = require("path").join(dataDir, "resource_schedule.json");
+    fs.writeFileSync(targetFile, JSON.stringify(nextSchedule, null, 2), "utf8");
+    res.json({ success: true, schedule: nextSchedule });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/maintenance/status", (req, res) => {
+  try {
+    const dataDir = _customPath.join(__dirname, "data");
+    const filesToCheck = ["interest.json", "threads.json", "system_prompt.txt", "resource_schedule.json"];
+    const files = filesToCheck.map((name) => {
+      const full = _customPath.join(dataDir, name);
+      if (!fs.existsSync(full)) return { name, exists: false, bytes: 0 };
+      const st = fs.statSync(full);
+      return { name, exists: true, bytes: st.size, updatedAt: st.mtime.toISOString() };
+    });
+    const allDataFiles = fs.existsSync(dataDir) ? fs.readdirSync(dataDir) : [];
+    const backupCount = allDataFiles.filter((f) => f.includes(".bak.") || f.includes(".backup.")).length;
+    let logTail = "";
+    const logPath = _customPath.join(__dirname, "server.log");
+    if (fs.existsSync(logPath)) {
+      const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/).filter(Boolean);
+      logTail = lines.slice(-12).join("\n");
+    }
+    res.json({ success: true, pid: process.pid, uptimeSec: Math.round(process.uptime()), files, backupCount, logTail });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur état maintenance" });
+  }
+});
+
+app.post("/api/maintenance/prune-backups", (req, res) => {
+  try {
+    const dataDir = _customPath.join(__dirname, "data");
+    if (!fs.existsSync(dataDir)) return res.json({ success: true, removed: 0 });
+    let removed = 0;
+    for (const entry of fs.readdirSync(dataDir)) {
+      if (entry.includes(".bak.") || entry.includes(".backup.")) {
+        fs.unlinkSync(_customPath.join(dataDir, entry));
+        removed += 1;
+      }
+    }
+    res.json({ success: true, removed });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur nettoyage sauvegardes" });
+  }
 });
 
 app.listen(PORT, '0.0.0.0', () => {

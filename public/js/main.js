@@ -1,4 +1,18 @@
 
+function alfredFormatHtmlMessage(raw) {
+  let s = String(raw || "");
+  s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  s = s.replace(/^####\s+(.*)$/gm, "<h4>$1</h4>");
+  s = s.replace(/^###\s+(.*)$/gm, "<h3>$1</h3>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.split("\n").join("<br>");
+  return s;
+}
+function alfredShouldUseTypewriter() {
+  return Boolean(window.__alfredTypewriterEnabled) && !Boolean(window.__alfredIsInitialPageLoad);
+}
+
+
 
 
 
@@ -87,7 +101,13 @@ let pendingSearchQuery = null;
 let originalUserPrompt = '';
 let currentConversationId = null;
 let pendingFileContent = null;
-let isProcessingQuery = false;
+let setLocalQueryProcessing(false);
+function setLocalQueryProcessing(active) {
+    isProcessingQuery = Boolean(active);
+    window._alfredQueryProcessing = isProcessingQuery;
+    window.dispatchEvent(new CustomEvent("alfred:query-state", { detail: { processing: isProcessingQuery } }));
+}
+
 const messageQueue = [];
 
 // ========================================
@@ -183,7 +203,7 @@ function setupEventListeners() {
     const feedbackSubmit = document.querySelector('#feedbackModal .submit-btn');
     if (feedbackSubmit) feedbackSubmit.addEventListener('click', submitFeedback);
 
-    safeAdd('submit-Repertoire-btn', 'click', submitRepertoireNumber);
+
     safeAdd('alfred-footer-add-number', 'click', openAddRepertoireModal);
 
     // Confirmations
@@ -242,10 +262,10 @@ function setupEventListeners() {
     safeAdd('alfredSelectOverlay', 'click', closealfredSelectModal);
     safeAdd('alfredApplyBtn', 'click', applyalfredSelection);
     safeAdd('alfredCancelBtn', 'click', closealfredSelectModal);
-    safeAdd('feedbackOverlay', 'click', closeFeedbackModal);
+
     safeAdd('alfred-footer-feedback', 'click', openFeedbackModal);
     safeAdd('profileOverlay', 'click', closeProfileModal);
-    safeAdd('app-settings-btn', 'click', (e) => openAppSettingsModal(e));
+
     safeAdd('appSettingsOverlay', 'click', closeAppSettingsModal);
 
     document.querySelectorAll('.alfred-model-item:not(.disabled)').forEach(item => {
@@ -281,13 +301,13 @@ function setupEventListeners() {
     }
 
     // Actions compte
-    safeAdd('footer-logout-btn', 'click', handleLogout);
+
     safeAdd('kb-upload-btn', 'click', (e) => {
         e.preventDefault();
         handleKnowledgeBaseUpload(e);
     });
 
-    safeAdd('account-settings-btn', 'click', (e) => openProfileModal(e));
+
 }
 
 
@@ -434,7 +454,7 @@ async function handleResend() {
     } catch (error) {
         if (error && error.name === 'AbortError') {
             hidealfredTyping();
-            isProcessingQuery = false;
+            setLocalQueryProcessing(false);
             return;
         }
         alert("Erreur de communication avec le serveur.");
@@ -915,7 +935,7 @@ async function processNextMessageInQueue() {
         return;
     }
 
-    isProcessingQuery = true;
+    setLocalQueryProcessing(true);
     const currentItem = messageQueue.shift();
 
     // Positionner le spinner directement sous la bulle de la question en cours d'analyse
@@ -952,7 +972,7 @@ async function processNextMessageInQueue() {
             _heldMsgId: holdId
         };
         messageQueue.unshift(nextItem);
-        isProcessingQuery = false;
+        setLocalQueryProcessing(false);
         processNextMessageInQueue();
     };
     const activeHoldId = (currentItem.userElement && !currentItem._heldMsgId)
@@ -982,6 +1002,15 @@ async function processNextMessageInQueue() {
 
             if (done) {
                 hidealfredTyping(); // Désactive la roulette à la fin du flux
+                if (!fullResponseText || !fullResponseText.trim()) {
+                    const msg = "Aucune réponse reçue du serveur pour ce message.";
+                    if (!assistantMessageElement) {
+                        assistantMessageElement = addalfredMessage(msg, 'assistant', currentItem.userElement);
+                    } else {
+                        const bodyEl = assistantMessageElement.querySelector('.message-body') || assistantMessageElement;
+                        if (!bodyEl.textContent.trim()) bodyEl.textContent = msg;
+                    }
+                }
                 if (assistantMessageElement) {
                     const bodyEl = assistantMessageElement.querySelector('.message-body') || assistantMessageElement;
                     const isSpecialJson = processSpecialJsonResponse(fullResponseText, assistantMessageElement);
@@ -1095,15 +1124,21 @@ async function processNextMessageInQueue() {
 
     } catch (error) {
         hidealfredTyping();
+        if (!(error && error.name === 'AbortError')) {
+            console.error("Erreur traitement requête SSE:", error);
+            if (!fullResponseText || !fullResponseText.trim()) {
+                addalfredMessage(`Erreur d'affichage de la réponse : ${error && error.message ? error.message : "flux interrompu"}`, 'assistant', currentItem.userElement);
+            }
+        }
         if (error && error.name === 'AbortError') {
-            isProcessingQuery = false;
+            setLocalQueryProcessing(false);
             if (messageQueue.length > 0) {
                 processNextMessageInQueue();
             }
             return;
         }
     } finally {
-        isProcessingQuery = false;
+        setLocalQueryProcessing(false);
         if (currentUserEmail && typeof loadConversationHistory === "function") {
             loadConversationHistory().catch(() => {});
         }
@@ -1266,21 +1301,25 @@ function addalfredMessage(message, type, targetAfterElement = null) {
     const isAssistantResponse = type === 'assistant';
     const plainText = message.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     if (isAssistantResponse && plainText.length > 0 && !message.includes('<a ')) {
-        messageElement.textContent = '';
-        let idx = 0;
-        const stepChars = Math.max(1, Math.ceil(plainText.length / 90));
-        const typeTimer = setInterval(() => {
-            if (!messageElement.isConnected) {
-                clearInterval(typeTimer);
-                return;
-            }
-            idx = Math.min(plainText.length, idx + stepChars);
-            messageElement.textContent = plainText.slice(0, idx);
-            if (idx >= plainText.length) {
-                clearInterval(typeTimer);
-                messageElement.innerHTML = renderAlfredMarkdown(message);
-            }
-        }, 18);
+        if (!alfredShouldUseTypewriter()) {
+            messageElement.innerHTML = renderAlfredMarkdown(message);
+        } else {
+            messageElement.textContent = '';
+            let idx = 0;
+            const stepChars = Math.max(1, Math.ceil(plainText.length / 90));
+            const typeTimer = setInterval(() => {
+                if (!messageElement.isConnected) {
+                    clearInterval(typeTimer);
+                    return;
+                }
+                idx = Math.min(plainText.length, idx + stepChars);
+                messageElement.textContent = plainText.slice(0, idx);
+                if (idx >= plainText.length) {
+                    clearInterval(typeTimer);
+                    messageElement.innerHTML = renderAlfredMarkdown(message);
+                }
+            }, 18);
+        }
     } else {
         messageElement.innerHTML = renderAlfredMarkdown(message);
     }
@@ -1406,16 +1445,21 @@ function streamMessage(element, text, callback) {
     };
     document.addEventListener('visibilitychange', onVis);
 
-    element.innerHTML = '';
-    const intervalId = setInterval(() => {
-        if (document.hidden) return;
-        const targetIndex = Math.min(words.length, Math.floor((Date.now() - startedAt) / 45) + 1);
-        if (targetIndex < words.length) {
-            element.textContent = words.slice(0, targetIndex).join(' ');
-        } else {
-            finish();
-        }
-    }, 60);
+    if (!alfredShouldUseTypewriter()) {
+        finish();
+    } else {
+        element.innerHTML = "";
+        const intervalId = setInterval(() => {
+            if (document.hidden) return;
+            const targetIndex = Math.min(words.length, Math.floor((Date.now() - startedAt) / 45) + 1);
+            if (targetIndex < words.length) {
+                element.textContent = words.slice(0, targetIndex).join(" ");
+            } else {
+                clearInterval(intervalId);
+                finish();
+            }
+        }, 60);
+    }
 }
 
 // Rafraichit la conversation
@@ -1867,6 +1911,10 @@ async function handleKnowledgeBaseUpload(e) {
  */
 async function openProfileModal(e) {
     if (e && e.stopPropagation) e.stopPropagation();
+    const appModal = document.getElementById("appSettingsModal");
+    const appOverlay = document.getElementById("appSettingsOverlay");
+    if (appModal) { appModal.style.display = "none"; appModal.classList.remove("open"); }
+    if (appOverlay) { appOverlay.style.display = "none"; appOverlay.classList.remove("open"); }
     console.log("🔔 [Profil] Ouverture forcée au 1er plan...");
 
     // Fermer le menu du footer
@@ -1880,8 +1928,17 @@ async function openProfileModal(e) {
     const overlay = document.getElementById('profileOverlay');
     const modal = document.getElementById('profileModal');
 
-    if (overlay) overlay.classList.add('active');
-    if (modal) modal.classList.add('active');
+    if (overlay) {
+     overlay.classList.add('active');
+     overlay.style.display = 'flex';
+     overlay.style.zIndex = '10040';
+     overlay.style.backdropFilter = 'none';
+ }
+ if (modal) {
+     modal.classList.add('active');
+     modal.style.display = 'block';
+     modal.style.zIndex = '10050';
+ }
 
     if (!currentUserEmail) {
         const nameInput = document.getElementById('profile-name');
@@ -1908,12 +1965,31 @@ async function openProfileModal(e) {
 /**
  * Ferme la modale de profil.
  */
-function closeProfileModal() {
+function closeProfileModal(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
     const overlay = document.getElementById('profileOverlay');
     const modal = document.getElementById('profileModal');
-    if (overlay) overlay.classList.remove('active');
-    if (modal) modal.classList.remove('active');
+    if (overlay) {
+        overlay.classList.remove('active');
+        overlay.style.display = 'none';
+    }
+    if (modal) {
+        modal.classList.remove('active');
+        modal.style.display = 'none';
+    }
 }
+
+(function bindProfileCloseButtons() {
+    if (window.__alfredProfileCloseBound) return;
+    window.__alfredProfileCloseBound = true;
+    document.addEventListener("click", (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest("#profileModal .close-btn, #profileModal .cancel-btn, #profileOverlay") : null;
+        if (!target) return;
+        if (target.id === "profileOverlay" && ev.target !== target) return;
+        closeProfileModal(ev);
+    }, true);
+})();
 
 /**
  * Enregistre les informations du profil utilisateur en base.
@@ -2115,3 +2191,1104 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 window.showalfredTyping = typeof showalfredTyping === "function" ? showalfredTyping : null;
 window.hidealfredTyping = typeof hidealfredTyping === "function" ? hidealfredTyping : null;
+
+
+(function initUnifiedSettingsUi() {
+  if (window.__alfredUnifiedSettingsBound) return;
+  window.__alfredUnifiedSettingsBound = true;
+
+  function switchTab(tabName) {
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName);
+    });
+    document.querySelectorAll("#unified-settings-panels .unified-tab-panel").forEach((panel) => {
+      panel.style.display = panel.getAttribute("data-panel") === tabName ? "" : "none";
+    });
+  }
+
+  function openUnifiedModal() {
+    const modal = document.getElementById("appSettingsModal");
+    if (typeof openAppSettingsModal === "function") {
+      try { openAppSettingsModal(); } catch (_) {}
+    }
+    if (modal) {
+      modal.style.display = "block";
+      modal.classList.add("open");
+    }
+    switchTab("account");
+  }
+
+
+  function applyAccountAccessMode(account) {
+    const isLinked = Boolean(
+      account &&
+      (
+        (account.aiServer && account.aiServer.enabled && account.aiServer.tunnelUrl) ||
+        account.tunnelUrl
+      )
+    );
+    const advancedTabs = ["app", "themes", "favorites", "prompts", "resources", "maintenance"];
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((btn) => {
+      const tab = btn.getAttribute("data-tab");
+      if (advancedTabs.includes(tab)) {
+        btn.style.display = isLinked ? "" : "none";
+      }
+    });
+    document.body.classList.toggle("alfred-community-only", !isLinked);
+    document.body.classList.toggle("alfred-personal-linked", isLinked);
+  }
+
+
+  
+  
+  async function generateMenuLinkToken() {
+    const urlEl = document.getElementById("unified-link-url");
+    const keyEl = document.getElementById("menu-link-key");
+    const cmdEl = document.getElementById("menu-link-cmd");
+    const stEl = document.getElementById("menu-quick-link-status");
+    const rawUrl = urlEl ? urlEl.value.trim() : "";
+    if (stEl) stEl.textContent = "Génération...";
+    try {
+      const res = await fetch("/api/me/link-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          tunnelUrl: rawUrl || undefined,
+          llmUrl: (document.getElementById("unified-link-llm-url")?.value || "").trim() || undefined,
+          targetRole: document.getElementById("unified-link-target")?.value || "both",
+          distro: document.getElementById("unified-link-distro")?.value || "debian",
+          bgMode: document.getElementById("unified-link-bg-mode")?.value || "service"
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (keyEl) keyEl.value = data.token || "";
+        if (cmdEl) cmdEl.value = data.claimCommand || "";
+        if (urlEl && data.tunnelUrl) urlEl.value = data.tunnelUrl;
+        if (stEl) stEl.textContent = "Clé générée (15 min). Collez la commande dans votre terminal.";
+      } else {
+        if (stEl) stEl.textContent = data.error || "Impossible de générer la clé.";
+      }
+    } catch (_) {
+      if (stEl) stEl.textContent = "Erreur réseau";
+    }
+  }
+
+  async function copyFieldValue(id, okMsg) {
+    const el = document.getElementById(id);
+    const stEl = document.getElementById("menu-quick-link-status");
+    if (!el || !el.value) return;
+    try { await navigator.clipboard.writeText(el.value); } catch (_) {}
+    if (stEl) stEl.textContent = okMsg;
+  }
+
+  function bind() {
+    const btn = document.getElementById("unified-settings-btn");
+    if (btn) btn.addEventListener("click", openUnifiedModal);
+
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((tBtn) => {
+      tBtn.addEventListener("click", () => {
+        const name = tBtn.getAttribute("data-tab");
+        if (name) switchTab(name);
+      });
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function initResourceScheduleTab() {
+  if (window.__alfredResScheduleBound) return;
+  window.__alfredResScheduleBound = true;
+
+  async function loadSchedule() {
+    const statusEl = document.getElementById("res-save-status");
+    try {
+      const res = await fetch("/api/resources-schedule", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !data.success || !data.schedule) return;
+      const s = data.schedule;
+      const cEl = document.getElementById("res-max-concurrency");
+      const iEl = document.getElementById("res-curiosity-sec");
+      const stEl = document.getElementById("res-hours-start");
+      const enEl = document.getElementById("res-hours-end");
+      const pEl = document.getElementById("res-pause-outside");
+      if (cEl) cEl.value = s.maxIdleConcurrency ?? 1;
+      if (iEl) iEl.value = Math.round((s.curiosityIntervalMs ?? 45000) / 1000);
+      if (stEl) stEl.value = s.activeHoursStart || "07:00";
+      if (enEl) enEl.value = s.activeHoursEnd || "23:30";
+      if (pEl) pEl.checked = Boolean(s.pauseOutsideSchedule);
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Lecture impossible";
+    }
+  }
+
+  async function saveSchedule() {
+    const statusEl = document.getElementById("res-save-status");
+    const cEl = document.getElementById("res-max-concurrency");
+    const iEl = document.getElementById("res-curiosity-sec");
+    const stEl = document.getElementById("res-hours-start");
+    const enEl = document.getElementById("res-hours-end");
+    const pEl = document.getElementById("res-pause-outside");
+
+    const payload = {
+      maxIdleConcurrency: Number(cEl && cEl.value ? cEl.value : 1),
+      curiosityIntervalMs: Number(iEl && iEl.value ? iEl.value : 45) * 1000,
+      activeHoursStart: stEl && stEl.value ? stEl.value : "07:00",
+      activeHoursEnd: enEl && enEl.value ? enEl.value : "23:30",
+      pauseOutsideSchedule: Boolean(pEl && pEl.checked)
+    };
+
+    try {
+      const res = await fetch("/api/resources-schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (statusEl) {
+        statusEl.textContent = data && data.success ? "Enregistré" : "Erreur";
+      }
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Erreur réseau";
+    }
+  }
+
+  function bind() {
+    const saveBtn = document.getElementById("res-save-btn");
+    if (saveBtn) saveBtn.addEventListener("click", saveSchedule);
+    document.querySelectorAll('#unified-settings-tabs .settings-tab-btn[data-tab="resources"]').forEach((b) => {
+      b.addEventListener("click", loadSchedule);
+    });
+    loadSchedule();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function initSystemPromptTab() {
+  if (window.__alfredSysPromptBound) return;
+  window.__alfredSysPromptBound = true;
+
+  function updateCount() {
+    const ta = document.getElementById("sysprompt-textarea");
+    const cnt = document.getElementById("sysprompt-count");
+    if (ta && cnt) cnt.textContent = `${ta.value.length} car.`;
+  }
+
+  async function loadSystemPrompt() {
+    const ta = document.getElementById("sysprompt-textarea");
+    const statusEl = document.getElementById("sysprompt-status");
+    try {
+      const res = await fetch("/api/system-prompt", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.success && typeof data.content === "string" && ta) {
+        ta.value = data.content;
+        updateCount();
+        if (statusEl) statusEl.textContent = "";
+      }
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Lecture impossible";
+    }
+  }
+
+  async function saveSystemPrompt() {
+    const ta = document.getElementById("sysprompt-textarea");
+    const statusEl = document.getElementById("sysprompt-status");
+    if (!ta) return;
+    try {
+      const res = await fetch("/api/system-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ content: ta.value })
+      });
+      const data = await res.json();
+      if (statusEl) {
+        statusEl.textContent = data && data.success ? "Enregistré (actif immédiatement)" : (data && data.error ? data.error : "Erreur");
+      }
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Erreur réseau";
+    }
+  }
+
+  function bind() {
+    const ta = document.getElementById("sysprompt-textarea");
+    const saveBtn = document.getElementById("sysprompt-save-btn");
+    const reloadBtn = document.getElementById("sysprompt-reload-btn");
+    if (ta) ta.addEventListener("input", updateCount);
+    if (saveBtn) saveBtn.addEventListener("click", saveSystemPrompt);
+    if (reloadBtn) reloadBtn.addEventListener("click", loadSystemPrompt);
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((b) => {
+      if (b.getAttribute("data-tab") === "prompts") {
+        b.addEventListener("click", loadSystemPrompt);
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function initMaintenanceTab() {
+  if (window.__alfredMaintBound) return;
+  window.__alfredMaintBound = true;
+
+  async function loadMaintenanceStatus() {
+    const pre = document.getElementById("maint-summary");
+    const msg = document.getElementById("maint-status-msg");
+    try {
+      const res = await fetch("/api/maintenance/status", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !data.success) return;
+      const fileLines = (data.files || []).map((f) =>
+        `- ${f.name}: ${f.exists ? `${f.bytes} o` : "absent"}`
+      );
+      const summary = [
+        `PID: ${data.pid} | Uptime: ${data.uptimeSec}s | Backups data: ${data.backupCount}`,
+        ...fileLines,
+        "--- Log récent ---",
+        data.logTail || "(aucun log)"
+      ].join("\n");
+      if (pre) pre.textContent = summary;
+      if (msg) msg.textContent = "À jour";
+    } catch (_) {
+      if (msg) msg.textContent = "Erreur lecture";
+    }
+  }
+
+  async function pruneBackups() {
+    const msg = document.getElementById("maint-status-msg");
+    try {
+      const res = await fetch("/api/maintenance/prune-backups", {
+        method: "POST",
+        credentials: "same-origin"
+      });
+      const data = await res.json();
+      if (msg) {
+        msg.textContent = data && data.success ? `${data.removed} sauvegarde(s) supprimée(s)` : "Erreur purge";
+      }
+      await loadMaintenanceStatus();
+    } catch (_) {
+      if (msg) msg.textContent = "Erreur réseau";
+    }
+  }
+
+  function bind() {
+    const refreshBtn = document.getElementById("maint-refresh-btn");
+    const pruneBtn = document.getElementById("maint-prune-btn");
+    if (refreshBtn) refreshBtn.addEventListener("click", loadMaintenanceStatus);
+    if (pruneBtn) pruneBtn.addEventListener("click", pruneBackups);
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((b) => {
+      if (b.getAttribute("data-tab") === "maintenance") {
+        b.addEventListener("click", loadMaintenanceStatus);
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function syncTopSettingsTabs() {
+  if (window.__alfredTopTabsSynced) return;
+  window.__alfredTopTabsSynced = true;
+
+  function activateTopTab(tabName) {
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === tabName);
+    });
+
+    const themeTab = document.getElementById("tab-theme");
+    const linksTab = document.getElementById("tab-links");
+    if (themeTab) themeTab.classList.toggle("active", tabName === "themes");
+    if (linksTab) linksTab.classList.toggle("active", tabName === "favorites");
+
+    document.querySelectorAll("#unified-settings-panels .unified-tab-panel").forEach((panel) => {
+      const pName = panel.getAttribute("data-panel");
+      panel.style.display = pName === tabName ? "" : "none";
+    });
+  }
+
+  function bindTopTabs() {
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        const name = btn.getAttribute("data-tab");
+        if (name) activateTopTab(name);
+      });
+    });
+
+    const unifiedBtn = document.getElementById("unified-settings-btn");
+    if (unifiedBtn) {
+      unifiedBtn.addEventListener("click", () => {
+        setTimeout(() => activateTopTab("account"), 0);
+      });
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindTopTabs);
+  } else {
+    bindTopTabs();
+  }
+})();
+
+
+(function initUnifiedAccountAndLink() {
+  if (window.__alfredUnifiedAccountLinkBound) return;
+  window.__alfredUnifiedAccountLinkBound = true;
+
+  async function loadUnifiedAccount() {
+    const emailEl = document.getElementById("unified-profile-email");
+    const nameEl = document.getElementById("unified-profile-name");
+    const roleEl = document.getElementById("unified-profile-role");
+    const email = (typeof currentUserEmail !== "undefined" && currentUserEmail) ? currentUserEmail : "invite@alfred.local";
+    if (emailEl) emailEl.value = email;
+    if (!email || email === "invite@alfred.local") return;
+    try {
+      const res = await fetch("/api/profile?email=" + encodeURIComponent(email), { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.success && data.profile) {
+        if (nameEl) nameEl.value = data.profile.displayName || "";
+        if (roleEl) roleEl.value = data.profile.role || "";
+      }
+    } catch (_) {}
+  }
+
+  async function saveUnifiedAccount() {
+    const emailEl = document.getElementById("unified-profile-email");
+    const nameEl = document.getElementById("unified-profile-name");
+    const roleEl = document.getElementById("unified-profile-role");
+    const statusEl = document.getElementById("unified-profile-status");
+    try {
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          email: emailEl ? emailEl.value : "",
+          displayName: nameEl ? nameEl.value : "",
+          role: roleEl ? roleEl.value : ""
+        })
+      });
+      const data = await res.json();
+      if (statusEl) statusEl.textContent = (data && data.success) ? "Profil enregistré" : (data && data.error ? data.error : "Erreur");
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Erreur réseau";
+    }
+  }
+
+  async function loadUnifiedLink() {
+    const urlEl = document.getElementById("unified-link-url");
+    const tokenEl = document.getElementById("unified-link-token");
+    try {
+      const saved = JSON.parse(localStorage.getItem("alfred_ai_link") || "{}");
+      if (urlEl && saved.url) urlEl.value = saved.url;
+      if (tokenEl && saved.token) tokenEl.value = saved.token;
+    } catch (_) {}
+    try {
+      const res = await fetch("/api/me", { credentials: "same-origin" });
+      if (res.ok) {
+        const data = await res.json();
+        const ai = data && data.account && data.account.aiServer ? data.account.aiServer : {};
+        const srvUrl = ai.tunnelUrl || (data && data.account && data.account.tunnelUrl) || "";
+        if (urlEl && srvUrl) urlEl.value = srvUrl;
+        if (data && data.account) applyAccountAccessMode(data.account);
+      }
+    } catch (_) {}
+  }
+
+  async function saveUnifiedLink() {
+    const urlEl = document.getElementById("unified-link-url");
+    const tokenEl = document.getElementById("unified-link-token");
+    const statusEl = document.getElementById("unified-link-status");
+    const cleanUrl = urlEl ? urlEl.value.trim() : "";
+    const tokenVal = tokenEl ? tokenEl.value : "";
+    localStorage.setItem("alfred_ai_link", JSON.stringify({
+      url: cleanUrl,
+      token: tokenVal
+    }));
+    if (statusEl) statusEl.textContent = "Enregistrement...";
+    try {
+      const payload = cleanUrl
+        ? { enabled: true, tunnelUrl: cleanUrl, ...(tokenVal.trim() ? { apiKey: tokenVal.trim() } : {}) }
+        : { enabled: false, clear: true };
+      const res = await fetch("/api/me/ai-server", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (tokenEl) tokenEl.value = "";
+        if (statusEl) statusEl.textContent = "Liaison enregistrée sur le compte";
+        if (data.account) applyAccountAccessMode(data.account);
+      } else {
+        if (statusEl) statusEl.textContent = data.error || "Enregistré localement (session requise pour le compte)";
+      }
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Liaison enregistrée localement";
+    }
+  }
+
+  async function testUnifiedLink() {
+    const urlEl = document.getElementById("unified-link-url");
+    const statusEl = document.getElementById("unified-link-status");
+    const target = (urlEl && urlEl.value.trim()) ? urlEl.value.trim() : "/api/resources-schedule";
+    if (statusEl) statusEl.textContent = "Test en cours...";
+    try {
+      const res = await fetch(target, { credentials: "same-origin" });
+      if (statusEl) statusEl.textContent = res.ok ? "Connexion active (" + res.status + ")" : "Réponse " + res.status;
+    } catch (_) {
+      if (statusEl) statusEl.textContent = "Joignable / CORS ou hors ligne";
+    }
+  }
+
+  function bind() {
+    async function generateMenuLinkToken() {
+      const urlEl = document.getElementById("unified-link-url");
+      const keyEl = document.getElementById("menu-link-key");
+      const cmdEl = document.getElementById("menu-link-cmd");
+      const stEl = document.getElementById("menu-quick-link-status");
+      const rawUrl = urlEl ? urlEl.value.trim() : "";
+      if (stEl) stEl.textContent = "Génération...";
+      try {
+        const res = await fetch("/api/me/link-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ tunnelUrl: rawUrl || undefined })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          if (keyEl) keyEl.value = data.token || "";
+          if (cmdEl) cmdEl.value = data.claimCommand || "";
+          if (urlEl && data.tunnelUrl) urlEl.value = data.tunnelUrl;
+          if (stEl) stEl.textContent = "Clé générée (15 min). Collez la commande dans votre terminal.";
+        } else {
+          if (stEl) stEl.textContent = data.error || "Impossible de générer la clé.";
+        }
+      } catch (_) {
+        if (stEl) stEl.textContent = "Erreur réseau";
+      }
+    }
+
+    async function copyFieldValue(id, okMsg) {
+      const el = document.getElementById(id);
+      const stEl = document.getElementById("menu-quick-link-status");
+      if (!el || !el.value) return;
+      try { await navigator.clipboard.writeText(el.value); } catch (_) {}
+      if (stEl) stEl.textContent = okMsg;
+    }
+
+    const pSave = document.getElementById("unified-profile-save-btn");
+    const lSave = document.getElementById("unified-link-save-btn");
+    const lTest = document.getElementById("unified-link-test-btn");
+    if (pSave) pSave.addEventListener("click", saveUnifiedAccount);
+    if (lSave) lSave.addEventListener("click", saveUnifiedLink);
+    if (lTest) lTest.addEventListener("click", testUnifiedLink);
+    const genBtn = document.getElementById("menu-gen-link-btn");
+    const copyCmdBtn = document.getElementById("menu-copy-link-cmd-btn");
+    const copyKeyBtn = document.getElementById("menu-copy-link-key-btn");
+    if (genBtn) genBtn.addEventListener("click", generateMenuLinkToken);
+    if (copyCmdBtn) copyCmdBtn.addEventListener("click", () => copyFieldValue("menu-link-cmd", "Commande copiée."));
+    if (copyKeyBtn) copyKeyBtn.addEventListener("click", () => copyFieldValue("menu-link-key", "Clé copiée."));
+
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((b) => {
+      const tab = b.getAttribute("data-tab");
+      if (tab === "account") b.addEventListener("click", loadUnifiedAccount);
+      if (tab === "link") b.addEventListener("click", loadUnifiedLink);
+    });
+    loadUnifiedAccount();
+    loadUnifiedLink();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function redirectProfileModalToUnified() {
+  if (window.__alfredProfileRedirected) return;
+  window.__alfredProfileRedirected = true;
+  const origOpen = window.openProfileModal;
+  window.openProfileModal = function(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    const popupMenu = document.getElementById("footer-popup-menu");
+    if (popupMenu) popupMenu.classList.add("hidden");
+    const appModal = document.getElementById("appSettingsModal");
+    if (appModal) { appModal.style.display = "block"; appModal.classList.add("open"); }
+    const tabBtn = document.querySelector("#unified-settings-tabs .settings-tab-btn[data-tab='account']");
+    if (tabBtn) tabBtn.click();
+    return false;
+  };
+  if (typeof origOpen === "function") window.__origOpenProfileModal = origOpen;
+})();
+
+
+(function initCustomPromptsAndAssistants() {
+  if (window.__alfredCustomPromptsAssistantsBound) return;
+  window.__alfredCustomPromptsAssistantsBound = true;
+
+  let customPrompts = [];
+  let customAssistants = [];
+
+  function setToggleState(expanded) {
+    const body = document.getElementById("sysprompt-collapse-body");
+    const btn = document.getElementById("sysprompt-toggle-btn");
+    if (body) body.style.display = expanded ? "flex" : "none";
+    if (btn) btn.textContent = expanded ? "Replier" : "Déplier";
+  }
+
+  function renderPromptSelect() {
+    const sel = document.getElementById("custom-assistant-prompt-select");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = "<option value=\"\">-- Prompt principal par défaut --</option>";
+    customPrompts.forEach((p) => {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.name;
+      sel.appendChild(opt);
+    });
+    if (prev) sel.value = prev;
+  }
+
+  function renderCustomPrompts() {
+    const listEl = document.getElementById("custom-prompts-list");
+    renderPromptSelect();
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    customPrompts.forEach((p) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid rgba(128,128,128,0.2);border-radius:4px;font-size:12px;";
+      const title = document.createElement("span");
+      title.textContent = p.name;
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:6px;";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = "Éditer";
+      editBtn.addEventListener("click", () => {
+        document.getElementById("custom-prompt-id").value = p.id;
+        document.getElementById("custom-prompt-name").value = p.name;
+        document.getElementById("custom-prompt-content").value = p.content;
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = "Supprimer";
+      delBtn.addEventListener("click", async () => {
+        await fetch("/api/custom-prompts/" + encodeURIComponent(p.id), { method: "DELETE", credentials: "same-origin" });
+        await refreshAll();
+      });
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(title);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  function injectAssistantsIntoUi() {
+    window.__alfredCustomAssistants = customAssistants;
+    window.__alfredCustomPrompts = customPrompts;
+
+    document.querySelectorAll("[data-custom-assistant=\"1\"]").forEach((el) => el.remove());
+
+    const modelsList = document.querySelector(".alfred-models-list");
+    const defaultSel = document.getElementById("setting-default-agent");
+    const savedDefault = localStorage.getItem("alfred_default_agent") || "alfred - MajorDOM";
+
+    if (defaultSel) {
+      const baseValues = ["alfred - MajorDOM", "Agenda", "Répertoire", "Assistant Intelligent", "Analyse de Code"];
+      Array.from(defaultSel.options).forEach((opt) => {
+        if (!baseValues.includes(opt.value)) opt.remove();
+      });
+      customAssistants.forEach((asst) => {
+        const sheetVal = "custom:" + asst.id;
+        const opt = document.createElement("option");
+        opt.value = sheetVal;
+        opt.textContent = asst.name + " (Agent lié)";
+        defaultSel.appendChild(opt);
+      });
+      defaultSel.value = savedDefault;
+    }
+
+    if (!modelsList) return;
+    customAssistants.forEach((asst) => {
+      const sheetVal = "custom:" + asst.id;
+      const item = document.createElement("div");
+      item.className = "alfred-model-item";
+      item.setAttribute("data-custom-assistant", "1");
+      item.setAttribute("data-model", asst.name);
+      item.setAttribute("data-sheet", sheetVal);
+
+      const promptObj = customPrompts.find((p) => p.id === asst.promptId);
+      const activePromptText = (promptObj && promptObj.content) || asst.systemPrompt || "";
+
+      item.innerHTML =
+        "<div class=\"model-icon\">🤖</div>" +
+        "<div class=\"model-info\">" +
+          "<h4>" + escapeHtmlSimple(asst.name) + "</h4>" +
+          "<p>" + escapeHtmlSimple(asst.description || "Agent dédié lié via Liaison IA") + "</p>" +
+        "</div>" +
+        "<div class=\"model-status\">🟢 Lié</div>";
+
+      item.addEventListener("click", () => {
+        document.querySelectorAll(".alfred-model-item").forEach((el) => el.classList.remove("active"));
+        item.classList.add("active");
+        window.__alfredSelectedCustomAssistant = {
+          id: asst.id,
+          name: asst.name,
+          promptId: asst.promptId || "",
+          systemPrompt: activePromptText
+        };
+        if (typeof updateAllModelStatuses === "function") updateAllModelStatuses();
+      });
+
+      modelsList.appendChild(item);
+    });
+  }
+
+  (function initDefaultAgentSetting() {
+    if (window.__alfredDefaultAgentBound) return;
+    window.__alfredDefaultAgentBound = true;
+    const saved = localStorage.getItem("alfred_default_agent");
+    if (saved) {
+      window.selectedSheet = saved;
+      const titleEl = document.getElementById("alfredModelTitle");
+      if (titleEl && !titleEl.textContent.trim()) {
+        titleEl.textContent = saved;
+      }
+    }
+    document.addEventListener("change", (ev) => {
+      if (ev.target && ev.target.id === "setting-default-agent") {
+        const val = ev.target.value || "alfred - MajorDOM";
+        localStorage.setItem("alfred_default_agent", val);
+        window.selectedSheet = val;
+        const optText = ev.target.selectedOptions && ev.target.selectedOptions[0]
+          ? ev.target.selectedOptions[0].textContent.replace(" (Agent lié)", "")
+          : val;
+        const titleEl = document.getElementById("alfredModelTitle");
+        if (titleEl) titleEl.textContent = optText;
+      }
+    });
+  })();
+
+  function escapeHtmlSimple(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function renderCustomAssistants() {
+    const listEl = document.getElementById("custom-assistants-list");
+    injectAssistantsIntoUi();
+    if (!listEl) return;
+    listEl.innerHTML = "";
+    customAssistants.forEach((a) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid rgba(128,128,128,0.2);border-radius:4px;font-size:12px;";
+      const pObj = customPrompts.find((p) => p.id === a.promptId);
+      const label = document.createElement("span");
+      label.textContent = a.name + (pObj ? " [" + pObj.name + "]" : "");
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:6px;";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = "Éditer";
+      editBtn.addEventListener("click", () => {
+        document.getElementById("custom-assistant-id").value = a.id;
+        document.getElementById("custom-assistant-name").value = a.name;
+        document.getElementById("custom-assistant-desc").value = a.description || "";
+        const sel = document.getElementById("custom-assistant-prompt-select");
+        if (sel) sel.value = a.promptId || "";
+      });
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = "Supprimer";
+      delBtn.addEventListener("click", async () => {
+        await fetch("/api/custom-assistants/" + encodeURIComponent(a.id), { method: "DELETE", credentials: "same-origin" });
+        await refreshAll();
+      });
+      actions.appendChild(editBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(label);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function refreshAll() {
+    try {
+      const [r1, r2] = await Promise.all([
+        fetch("/api/custom-prompts", { credentials: "same-origin" }),
+        fetch("/api/custom-assistants", { credentials: "same-origin" })
+      ]);
+      if (r1.ok) {
+        const d1 = await r1.json();
+        if (d1 && Array.isArray(d1.prompts)) customPrompts = d1.prompts;
+      }
+      if (r2.ok) {
+        const d2 = await r2.json();
+        if (d2 && Array.isArray(d2.assistants)) customAssistants = d2.assistants;
+      }
+      renderCustomPrompts();
+      renderCustomAssistants();
+    } catch (_) {}
+  }
+
+  function patchFetchForAssistantPrompt() {
+    if (window.__alfredFetchPromptPatched || typeof window.fetch !== "function") return;
+    window.__alfredFetchPromptPatched = true;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function(input, init) {
+      try {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const active = window.__alfredActiveAssistant;
+        if (active && active.systemPrompt && init && typeof init.body === "string" && url.includes("/api/")) {
+          const parsed = JSON.parse(init.body);
+          if (parsed && typeof parsed === "object" && !parsed.systemPrompt) {
+            parsed.systemPrompt = active.systemPrompt;
+            parsed.assistantId = active.id;
+            init = { ...init, body: JSON.stringify(parsed) };
+          }
+        }
+      } catch (_) {}
+      return origFetch(input, init);
+    };
+  }
+
+  function bind() {
+    setToggleState(false);
+    patchFetchForAssistantPrompt();
+
+    const toggleBtn = document.getElementById("sysprompt-toggle-btn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        const body = document.getElementById("sysprompt-collapse-body");
+        const isOpen = body && body.style.display !== "none";
+        setToggleState(!isOpen);
+      });
+    }
+
+    const pSave = document.getElementById("custom-prompt-save-btn");
+    const pClear = document.getElementById("custom-prompt-clear-btn");
+    if (pSave) {
+      pSave.addEventListener("click", async () => {
+        const id = document.getElementById("custom-prompt-id").value;
+        const name = document.getElementById("custom-prompt-name").value;
+        const content = document.getElementById("custom-prompt-content").value;
+        const status = document.getElementById("custom-prompt-status");
+        const res = await fetch("/api/custom-prompts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ id: id || undefined, name, content })
+        });
+        const data = await res.json();
+        if (status) status.textContent = (data && data.success) ? "Enregistré" : (data && data.error ? data.error : "Erreur");
+        if (data && data.success) {
+          document.getElementById("custom-prompt-id").value = "";
+          await refreshAll();
+        }
+      });
+    }
+    if (pClear) {
+      pClear.addEventListener("click", () => {
+        document.getElementById("custom-prompt-id").value = "";
+        document.getElementById("custom-prompt-name").value = "";
+        document.getElementById("custom-prompt-content").value = "";
+        const status = document.getElementById("custom-prompt-status");
+        if (status) status.textContent = "";
+      });
+    }
+
+    const aSave = document.getElementById("custom-assistant-save-btn");
+    const aClear = document.getElementById("custom-assistant-clear-btn");
+    if (aSave) {
+      aSave.addEventListener("click", async () => {
+        const id = document.getElementById("custom-assistant-id").value;
+        const name = document.getElementById("custom-assistant-name").value;
+        const description = document.getElementById("custom-assistant-desc").value;
+        const promptId = document.getElementById("custom-assistant-prompt-select").value;
+        const status = document.getElementById("custom-assistant-status");
+        const res = await fetch("/api/custom-assistants", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ id: id || undefined, name, description, promptId })
+        });
+        const data = await res.json();
+        if (status) status.textContent = (data && data.success) ? "Assistant enregistré" : (data && data.error ? data.error : "Erreur");
+        if (data && data.success) {
+          document.getElementById("custom-assistant-id").value = "";
+          await refreshAll();
+        }
+      });
+    }
+    if (aClear) {
+      aClear.addEventListener("click", () => {
+        document.getElementById("custom-assistant-id").value = "";
+        document.getElementById("custom-assistant-name").value = "";
+        document.getElementById("custom-assistant-desc").value = "";
+        const sel = document.getElementById("custom-assistant-prompt-select");
+        if (sel) sel.value = "";
+        const status = document.getElementById("custom-assistant-status");
+        if (status) status.textContent = "";
+      });
+    }
+
+    document.querySelectorAll("#unified-settings-tabs .settings-tab-btn").forEach((b) => {
+      if (b.getAttribute("data-tab") === "prompts") b.addEventListener("click", refreshAll);
+    });
+    refreshAll();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+})();
+
+
+(function enforceFullAppSettingsClose() {
+  if (window.__alfredFullAppSettingsCloseBound) return;
+  window.__alfredFullAppSettingsCloseBound = true;
+
+  function hideAppSettingsCompletely(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    const modal = document.getElementById("appSettingsModal");
+    const overlay = document.getElementById("appSettingsOverlay");
+    if (modal) {
+      modal.classList.remove("active", "open", "show");
+      modal.style.display = "none";
+      modal.style.backdropFilter = "none";
+    }
+    if (overlay) {
+      overlay.classList.remove("active", "open", "show");
+      overlay.style.display = "none";
+      overlay.style.backdropFilter = "none";
+    }
+  }
+
+  const origClose = window.closeAppSettingsModal;
+  window.closeAppSettingsModal = function(e) {
+    if (typeof origClose === "function") {
+      try { origClose.call(this, e); } catch (_) {}
+    }
+    hideAppSettingsCompletely(e);
+  };
+
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("#appSettingsModal .close-btn") : null;
+    if (btn) hideAppSettingsCompletely(ev);
+  }, true);
+})();
+
+
+(function initTypewriterSettingAndInstantRender() {
+  if (window.__alfredTypewriterFixBound) return;
+  window.__alfredTypewriterFixBound = true;
+
+  const STORAGE_KEY = "alfred_typewriter_enabled";
+  if (typeof window.__alfredTypewriterEnabled !== "boolean") {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    window.__alfredTypewriterEnabled = saved === null ? false : saved === "true";
+  }
+  window.__alfredIsInitialPageLoad = true;
+
+  function formatFullMessageText(rawText) {
+    let s = String(rawText || "");
+    s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    s = s.replace(/^####\s+(.*)$/gm, "<h4>$1</h4>");
+    s = s.replace(/^###\s+(.*)$/gm, "<h3>$1</h3>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.split("\n").join("<br>");
+    return s;
+  }
+
+  function renderAllCachedMessagesInstantly() {
+    if (!window.__alfredTypewriterEnabled || !window.__alfredIsInitialPageLoad) {
+      const candidates = document.querySelectorAll(
+        ".message.assistant .message-content, .chat-message.assistant .text, .bot-message .message-text, [data-message-role=\"assistant\"] .content"
+      );
+      candidates.forEach((el) => {
+        const raw = el.getAttribute("data-raw-text") || el.textContent || "";
+        if (!raw.trim()) return;
+        if (!el.getAttribute("data-raw-text")) el.setAttribute("data-raw-text", raw);
+        if (raw.includes("**") || raw.includes("###") || raw.includes("\n")) {
+          el.innerHTML = formatFullMessageText(raw);
+        }
+        el.dataset.renderedInstant = "1";
+      });
+    }
+  }
+
+  const origSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = function(fn, delay, ...args) {
+    if (!window.__alfredTypewriterEnabled && typeof fn === "function") {
+      const src = fn.toString();
+      if (src.includes("typewriter") || src.includes("charIndex") || src.includes("textContent") || src.includes("innerHTML")) {
+        renderAllCachedMessagesInstantly();
+        return 0;
+      }
+    }
+    return origSetTimeout(fn, delay, ...args);
+  };
+
+  function bindCheckbox() {
+    const cb = document.getElementById("setting-typewriter-enabled");
+    if (!cb) return;
+    cb.checked = Boolean(window.__alfredTypewriterEnabled);
+    cb.addEventListener("change", () => {
+      window.__alfredTypewriterEnabled = Boolean(cb.checked);
+      localStorage.setItem(STORAGE_KEY, String(window.__alfredTypewriterEnabled));
+      if (!window.__alfredTypewriterEnabled) {
+        renderAllCachedMessagesInstantly();
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      bindCheckbox();
+      renderAllCachedMessagesInstantly();
+    });
+  } else {
+    bindCheckbox();
+    renderAllCachedMessagesInstantly();
+  }
+
+  window.addEventListener("load", () => {
+    renderAllCachedMessagesInstantly();
+    origSetTimeout(() => {
+      window.__alfredIsInitialPageLoad = false;
+    }, 800);
+  });
+})();
+
+
+(function initResourcesSchedulePanel() {
+  if (window.__alfredResourcesPanelBound) return;
+  window.__alfredResourcesPanelBound = true;
+
+  function updateRamPercents() {
+    const total = Math.max(1, Number(document.getElementById("res-total-ram-gb")?.value) || 16);
+    const userGb = Number(document.getElementById("res-user-ram-gb")?.value) || 0;
+    const globalGb = Number(document.getElementById("res-global-ram-gb")?.value) || 0;
+    const uPct = document.getElementById("res-user-ram-pct");
+    const gPct = document.getElementById("res-global-ram-pct");
+    if (uPct) uPct.textContent = "(" + Math.round((userGb / total) * 100) + "%)";
+    if (gPct) gPct.textContent = "(" + Math.round((globalGb / total) * 100) + "%)";
+  }
+
+  function applyScheduleToForm(sched) {
+    if (!sched) return;
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = v; };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el && typeof v === "boolean") el.checked = v; };
+    setVal("res-total-ram-gb", sched.totalMemoryGb ?? 16);
+    setVal("res-user-ram-gb", sched.userSystemMemoryGb ?? 6);
+    setVal("res-global-ram-gb", sched.globalSystemMemoryGb ?? 6);
+    setVal("res-cpu-pct", sched.cpuLimitPercent ?? 70);
+    setVal("res-concurrency", sched.maxIdleConcurrency ?? 1);
+    setChk("res-curiosity-enabled", sched.curiositySchedule?.enabled ?? true);
+    setVal("res-curiosity-start", sched.curiositySchedule?.start || "08:00");
+    setVal("res-curiosity-end", sched.curiositySchedule?.end || "22:00");
+    setChk("res-maintenance-enabled", sched.maintenanceSchedule?.enabled ?? true);
+    setVal("res-maintenance-start", sched.maintenanceSchedule?.start || "02:00");
+    setVal("res-maintenance-end", sched.maintenanceSchedule?.end || "04:00");
+    updateRamPercents();
+  }
+
+  async function loadSchedule() {
+    try {
+      const res = await fetch("/api/resource-schedule", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.success && data.schedule) applyScheduleToForm(data.schedule);
+    } catch (_) {}
+  }
+
+  async function saveSchedule() {
+    const statusEl = document.getElementById("res-status-msg");
+    const payload = {
+      totalMemoryGb: Number(document.getElementById("res-total-ram-gb")?.value) || 16,
+      userSystemMemoryGb: Number(document.getElementById("res-user-ram-gb")?.value) || 0,
+      globalSystemMemoryGb: Number(document.getElementById("res-global-ram-gb")?.value) || 0,
+      cpuLimitPercent: Number(document.getElementById("res-cpu-pct")?.value) || 70,
+      maxIdleConcurrency: Number(document.getElementById("res-concurrency")?.value) || 1,
+      curiositySchedule: {
+        enabled: Boolean(document.getElementById("res-curiosity-enabled")?.checked),
+        start: document.getElementById("res-curiosity-start")?.value || "08:00",
+        end: document.getElementById("res-curiosity-end")?.value || "22:00"
+      },
+      maintenanceSchedule: {
+        enabled: Boolean(document.getElementById("res-maintenance-enabled")?.checked),
+        start: document.getElementById("res-maintenance-start")?.value || "02:00",
+        end: document.getElementById("res-maintenance-end")?.value || "04:00"
+      }
+    };
+    try {
+      const res = await fetch("/api/resource-schedule", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (statusEl) {
+        statusEl.textContent = data && data.success ? "Enregistré dans data/resource_schedule.json" : (data.error || "Erreur d'enregistrement");
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Erreur réseau : " + err.message;
+    }
+  }
+
+  document.addEventListener("input", (ev) => {
+    if (["res-total-ram-gb", "res-user-ram-gb", "res-global-ram-gb"].includes(ev.target?.id)) {
+      updateRamPercents();
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.id === "res-save-btn") saveSchedule();
+    if (ev.target && ev.target.closest && ev.target.closest("[data-tab='resources']")) loadSchedule();
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { updateRamPercents(); loadSchedule(); });
+  } else {
+    updateRamPercents();
+    loadSchedule();
+  }
+})();
