@@ -1,3 +1,4 @@
+const { resolveStageModel, fetchChatWithModelFallback, isCodeOrTechnicalPrompt } = require("./pipeline-router");
 const fs = require('fs');
 const path = require('path');
 
@@ -77,7 +78,7 @@ class CognitionEngine {
                             : (parsed && typeof parsed === "object" ? Object.values(parsed) : []));
                     for (const t of list) {
                         if (!t || !t.id) continue;
-                        if (t.state === 'THINKING') t.state = 'ACTIVE';
+                        if (t.state === 'THINKING') { t.state = 'ACTIVE'; t.target_node = null; }
                         this.threads.set(t.id, t);
                     }
                 }
@@ -108,6 +109,7 @@ class CognitionEngine {
             sourceChat,
             conversationId,
             state: 'ACTIVE', // ACTIVE | THINKING | WAITING_GERVAIS | SPECULATING | WAITING_USER | SLEEP_CRON | DONE
+            target_node: null,
             wakeAt: null,
             pendingQuestion: null,
             predictedBranches: [], // Hypothèses de réponses utilisateur pré-calculées
@@ -238,6 +240,7 @@ class CognitionEngine {
     async stepThread(thread) {
         const runGen = this.generationId;
         thread.state = 'THINKING';
+        thread.target_node = 'rx580';
         thread.stepCount += 1;
         thread.updatedAt = new Date().toISOString();
         this.save();
@@ -266,6 +269,7 @@ class CognitionEngine {
             switch (decision.action) {
                 case 'ASK_GERVAIS':
                     thread.state = 'WAITING_GERVAIS';
+                    thread.target_node = 'gervais';
                     this.save();
                     this.dispatchToGervais(thread, decision.payload || decision.thought, false);
                     break;
@@ -273,6 +277,7 @@ class CognitionEngine {
                 case 'ASK_USER':
                     // Au lieu de dormir passivement, on passe en SPECULATING pour préparer les réponses possibles
                     thread.state = 'SPECULATING';
+                    thread.target_node = 'gervais';
                     thread.pendingQuestion = decision.payload || decision.thought;
                     thread.chatDelivered = false;
                     thread.speculationCount = 0;
@@ -288,6 +293,7 @@ class CognitionEngine {
                         wakeTime = new Date(Date.now() + delaySec * 1000).toISOString();
                     }
                     thread.state = 'SLEEP_CRON';
+                    thread.target_node = null;
                     thread.wakeAt = wakeTime;
                     this.save();
                     break;
@@ -295,6 +301,7 @@ class CognitionEngine {
 
                 case 'CONCLUDE':
                     thread.state = 'DONE';
+                    thread.target_node = null;
                     thread.finalConclusion = decision.payload || decision.thought;
                     thread.chatDelivered = false;
                     this.save();
@@ -304,6 +311,7 @@ class CognitionEngine {
                 case 'THINK_NEXT':
                 default:
                     thread.state = 'ACTIVE';
+                    thread.target_node = null;
                     this.save();
                     break;
             }
@@ -311,6 +319,7 @@ class CognitionEngine {
             if (runGen !== this.generationId || !this.threads.has(thread.id)) return;
             console.error(`[Cognition] Erreur sur tunnel ${thread.id}:`, err.message);
             thread.state = 'SLEEP_CRON';
+            thread.target_node = null;
             thread.wakeAt = new Date(Date.now() + 30000).toISOString();
             this.save();
         }
@@ -319,6 +328,7 @@ class CognitionEngine {
     async speculateThread(thread) {
         const runGen = this.generationId;
         thread.state = 'THINKING';
+        thread.target_node = 'rx580';
         thread.speculationCount += 1;
         thread.updatedAt = new Date().toISOString();
         this.save();
@@ -343,6 +353,7 @@ class CognitionEngine {
             // Si une recherche Gervais préventive est utile pendant que l'utilisateur réfléchit
             if (spec.preemptive_gervais_query && thread.speculationCount === 1) {
                 thread.state = 'WAITING_GERVAIS';
+                thread.target_node = 'gervais';
                 this.save();
                 this.dispatchToGervais(thread, spec.preemptive_gervais_query, true);
                 return;
@@ -350,11 +361,13 @@ class CognitionEngine {
 
             // Une fois le budget spéculatif atteint, bascule en WAITING_USER prêt à dégainer
             thread.state = (thread.speculationCount >= thread.maxSpeculations && thread.pendingQuestion && thread.pendingQuestion.trim()) ? 'WAITING_USER' : 'ACTIVE';
+            thread.target_node = null;
             this.save();
         } catch (err) {
             if (runGen !== this.generationId || !this.threads.has(thread.id)) return;
             console.error(`[Cognition] Erreur spéculation ${thread.id}:`, err.message);
             thread.state = (thread.pendingQuestion && thread.pendingQuestion.trim()) ? 'WAITING_USER' : 'ACTIVE';
+            thread.target_node = null;
             this.save();
         }
     }
@@ -387,12 +400,14 @@ ${thread.scratchpad.length ? JSON.stringify(thread.scratchpad, null, 2) : "Premi
 
 Quelle est la prochaine décision JSON ?`;
 
-        const res = await this.fetch(`${this.getTargetUrl()}/api/chat`, {
+        const microStage = isCodeOrTechnicalPrompt(thread.goal) ? 'coding' : 'synthesis';
+        const microModel = resolveStageModel(microStage, this.ollamaModel, thread.goal);
+        const res = await fetchChatWithModelFallback(`${this.getTargetUrl()}/api/chat`, microStage, this.ollamaModel, thread.goal, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: (() => { this.abortController = new AbortController(); return AbortSignal.any ? AbortSignal.any([this.abortController.signal, AbortSignal.timeout(45000)]) : this.abortController.signal; })(),
             body: JSON.stringify({
-                model: this.ollamaModel,
+                model: microModel,
                 format: 'json',
                 stream: false,
                 keep_alive: '30m',
@@ -433,12 +448,13 @@ Réponds UNIQUEMENT en JSON valide :
 Question posée à l'utilisateur : ${thread.pendingQuestion}
 Déductions déjà acquises : ${JSON.stringify(thread.scratchpad.slice(-3))}`;
 
-        const res = await this.fetch(`${this.getTargetUrl()}/api/chat`, {
+        const specModel = resolveStageModel('planning', this.ollamaModel, thread.goal);
+        const res = await fetchChatWithModelFallback(`${this.getTargetUrl()}/api/chat`, 'planning', this.ollamaModel, thread.goal, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: (() => { this.abortController = new AbortController(); return AbortSignal.any ? AbortSignal.any([this.abortController.signal, AbortSignal.timeout(45000)]) : this.abortController.signal; })(),
             body: JSON.stringify({
-                model: this.ollamaModel,
+                model: specModel,
                 format: 'json',
                 stream: false,
                 keep_alive: '30m',
@@ -482,6 +498,7 @@ Déductions déjà acquises : ${JSON.stringify(thread.scratchpad.slice(-3))}`;
 
             // Si on était en spéculation préventive, on retourne en WAITING_USER avec le dossier déjà enrichi
             thread.state = (returnToSpeculation && thread.pendingQuestion && thread.pendingQuestion.trim()) ? 'WAITING_USER' : 'ACTIVE';
+            thread.target_node = null;
             thread.updatedAt = new Date().toISOString();
             this.save();
         } catch (err) {
@@ -492,6 +509,7 @@ Déductions déjà acquises : ${JSON.stringify(thread.scratchpad.slice(-3))}`;
                 content: err.message
             });
             thread.state = returnToSpeculation ? 'WAITING_USER' : 'ACTIVE';
+            thread.target_node = null;
             this.save();
         }
     }

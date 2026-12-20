@@ -1,3 +1,4 @@
+const { resolveStageModel, fetchChatWithModelFallback } = require("./pipeline-router");
 const fs = require("fs");
 const { execFile } = require("child_process");
 const path = require("path");
@@ -108,12 +109,14 @@ Réponds UNIQUEMENT en JSON valide :
 }`;
 
         try {
-            const res = await fetch(`${this.getTargetUrl()}/v1/chat/completions`, {
+            const extractModel = resolveStageModel("routing", this.activeModel);
+            const gervaisUrl = (process.env.GERVAIS_OLLAMA_URL || "").trim().replace(/\/+$/, "") || this.getTargetUrl();
+            const res = await fetchChatWithModelFallback(`${gervaisUrl}/v1/chat/completions`, "routing", this.activeModel, "", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 signal: abortSignal || AbortSignal.timeout(20000),
                 body: JSON.stringify({
-                    model: this.activeModel,
+                    model: extractModel,
                     messages: [
                         { role: "system", content: systemPrompt },
                         { role: "user", content: `Demande : ${clean}\nContexte connu : ${existingContext.slice(0, 1500)}` }
@@ -288,12 +291,13 @@ Format attendu : Markdown structuré (# ${target.domain}, ## Principes clés, ##
 Règle de curiosité : fournis une réponse complète et détaillée sur le sujet, puis termine impérativement par une question ouverte précise qui invite à une réflexion ultérieure.`;
 
                 const taskFn = async () => {
-                    const res = await fetch(`${this.getTargetUrl()}/v1/chat/completions`, {
+                    const synthModel = resolveStageModel("synthesis", this.activeModel, target.domain || "");
+                    const res = await fetchChatWithModelFallback(`${this.getTargetUrl()}/v1/chat/completions`, "synthesis", this.activeModel, target.domain || "", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         signal: AbortSignal.timeout(180000),
                         body: JSON.stringify({
-                            model: this.activeModel,
+                            model: synthModel,
                             messages: [
                                 { role: "system", content: synthPrompt },
                                 { role: "user", content: `DOMAINE : ${target.domain}\n\nFRAGMENTS :\n${rawNotes.slice(0, 4000)}` }

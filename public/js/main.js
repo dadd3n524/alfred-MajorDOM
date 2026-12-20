@@ -101,11 +101,21 @@ let pendingSearchQuery = null;
 let originalUserPrompt = '';
 let currentConversationId = null;
 let pendingFileContent = null;
-let setLocalQueryProcessing(false);
-function setLocalQueryProcessing(active) {
+let isProcessingQuery = false;
+function setLocalQueryProcessing(active, targetNode = null) {
     isProcessingQuery = Boolean(active);
     window._alfredQueryProcessing = isProcessingQuery;
-    window.dispatchEvent(new CustomEvent("alfred:query-state", { detail: { processing: isProcessingQuery } }));
+    if (!isProcessingQuery) {
+        window._alfredTargetNode = "";
+    } else if (typeof targetNode === "string") {
+        window._alfredTargetNode = targetNode.trim();
+    }
+    window.dispatchEvent(new CustomEvent("alfred:query-state", {
+        detail: {
+            processing: isProcessingQuery,
+            target_node: window._alfredTargetNode || ""
+        }
+    }));
 }
 
 const messageQueue = [];
@@ -930,6 +940,16 @@ function sendalfredMessage() {
 /**
  * Traite les requêtes de la file une par une de manière séquentielle (FIFO).
  */
+function syncDockTargetFromStream(nodeName) {
+    if (!isProcessingQuery) return;
+    const normalized = String(nodeName || "").toLowerCase().trim();
+    if (!normalized || window._alfredTargetNode === normalized) return;
+    window._alfredTargetNode = normalized;
+    window.dispatchEvent(new CustomEvent("alfred:query-state", {
+        detail: { processing: true, target_node: normalized }
+    }));
+}
+
 async function processNextMessageInQueue() {
     if (isProcessingQuery || messageQueue.length === 0) {
         return;
@@ -1037,9 +1057,13 @@ async function processNextMessageInQueue() {
                         const data = JSON.parse(jsonString);
 
                         if (data.type === 'status_update') {
+                            const explicitNode = data.target_node || data.node || "";
+                            const inferredNode = /rx\s*580|pc gamer|rédaction|synthèse|coder|qwen/i.test(String(data.content || "")) ? "rx580" : "gervais";
+                            syncDockTargetFromStream(explicitNode || inferredNode);
                             showalfredTyping(data.content, currentItem.userElement);
                         }
                         else if (data.type === 'debug') {
+                            syncDockTargetFromStream(data.target_node || data.node || "gervais");
                             if (isFirstToken) {
                                 assistantMessageElement = addalfredMessage("", 'assistant', currentItem.userElement);
                                 assistantMessageElement.innerHTML = `<div class="debug-accordion-slot"></div><div class="message-body"></div>`;
@@ -1089,6 +1113,7 @@ async function processNextMessageInQueue() {
                             stepDiv.appendChild(copyBtn);
                         }
                         else if (data.type === 'token' && data.content) {
+                            syncDockTargetFromStream(data.target_node || data.node || "rx580");
                             hidealfredTyping(); // Masque la roulette dès que le texte commence à s'afficher
                             if (isFirstToken) {
                                 assistantMessageElement = addalfredMessage("", 'assistant', currentItem.userElement);
@@ -1553,12 +1578,13 @@ async function loadConversation(conversationId) {
         messagesContainer.innerHTML = '';
     }
 
-    showalfredTyping();
+    showalfredTyping("Chargement...");
 
     try {
         const response = await fetch(`/api/conversation/${conversationId}?userEmail=${currentUserEmail}`);
         const rawMessages = await response.json();
-    const messages = window._dedupeHistoryList ? window._dedupeHistoryList(rawMessages) : rawMessages;
+        if (currentConversationId !== conversationId) return;
+        const messages = window._dedupeHistoryList ? window._dedupeHistoryList(rawMessages) : rawMessages;
 
         hidealfredTyping();
 

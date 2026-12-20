@@ -346,7 +346,7 @@ async function queryLocalKnowledgeBase(query, category = null) {
 }
 
 async function directWikipediaSearch(query) {
-    const cleanQuery = String(query || "").replace(/[^p{L}p{N}s-]/gu, " ").replace(/s+/g, " ").trim().slice(0, 120);
+    const cleanQuery = String(query || "").replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120);
     if (!cleanQuery) return "";
     const langs = ["fr", "en"];
     const blocks = [];
@@ -361,7 +361,7 @@ async function directWikipediaSearch(query) {
             const j = await r.json();
             const hits = j?.query?.search || [];
             for (const h of hits) {
-                const snippet = String(h.snippet || "").replace(/<[^>]+>/g, " ").replace(/s+/g, " ").trim();
+                const snippet = String(h.snippet || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
                 if (h.title && snippet) {
                     blocks.push(`Source: Wikipédia (${lang}) — ${h.title}\nExtrait: ${snippet}`);
                 }
@@ -382,23 +382,9 @@ async function directDuckDuckGoHtmlSearch(query) {
                 "Accept-Language": "fr-CA,fr;q=0.9,en;q=0.8"
             }
         });
-        if (r.status === 503 || r.status === 429) {
-            await new Promise(resolve => setTimeout(resolve, 1200));
-            r = await fetch(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    contents: [{
-                        parts: [{
-                            text: `Fournis des informations factuelles, précises et concises pour répondre à la requête suivante (contexte Québec / francophone si pertinent) : ${query}`
-                        }]
-                    }]
-                }),
-                timeout: 20000
-            });
-        }
-        if (!r.ok) return "";
+        if (r.status !== 200) return "";
         const html = await r.text();
+        if (/anomaly|challenge-form/i.test(html) && !html.includes('result__a')) return "";
         const decodeEntities = (s) => s
             .replace(/&amp;/g, "&")
             .replace(/&lt;/g, "<")
@@ -461,7 +447,24 @@ async function directGeminiFallback(query) {
     }
 }
 
-async function performAutoWebSearch(query) {
+async function performAutoWebSearch(query, options = {}) {
+    const sxUrl = (process.env.SEARXNG_URL || "").trim();
+    if (sxUrl) {
+        try {
+            const { searchWebWithSearxng } = require("./core/web-search");
+            const excludeUrls = options.seenUrls instanceof Set ? Array.from(options.seenUrls) : [];
+            const sx = await searchWebWithSearxng(query, { baseUrl: sxUrl, excludeUrls, extractQuery: options.extractQuery || query });
+            if (sx && sx.ok) {
+                if (options.seenUrls instanceof Set && Array.isArray(sx.fetchedUrls)) {
+                    for (const u of sx.fetchedUrls) options.seenUrls.add(u);
+                }
+                console.log(`[SEARXNG] "${query}" -> ${sx.resultCount} résultats, ${sx.pagesFetched} page(s) lue(s), ${sx.text.length} chars`);
+                return sx.text;
+            }
+        } catch (error) {
+            console.error("[SearXNG] Erreur:", error.message);
+        }
+    }
     if (HAS_EXPLICIT_BRAIN_URL) try {
         const response = await fetch(`${BRAIN_URL}/execute_mission`, {
             method: "POST",
@@ -484,7 +487,10 @@ async function performAutoWebSearch(query) {
     }
     const webResults = (await directWikipediaSearch(query)) || (await directDuckDuckGoHtmlSearch(query));
     if (webResults && webResults.trim()) return webResults;
-    return await directGeminiFallback(query);
+    if (process.env.ALLOW_GEMINI_PARAMETRIC_FALLBACK === "1") {
+        return await directGeminiFallback(query);
+    }
+    return "";
 }
 
 /**
@@ -493,7 +499,7 @@ async function performAutoWebSearch(query) {
 async function saveSynthesisToKnowledgeBase(prompt, synthesizedResponse) {
     try {
         // Anti-pollution : Si la réponse contient un refus, on NE SAUVEGARDE PAS
-        const isRefusal = /désolé|pas accès|en tant qu'ia|ne dispose pas|pas en mesure/i.test(synthesizedResponse);
+        const isRefusal = /désolé|pas accès|en tant qu'ia|ne dispose pas|pas en mesure|n'a pas pu être vérifié|impossible de vérifier|n'ai pas trouvé explicitement/i.test(synthesizedResponse);
         if (isRefusal) {
             console.log("🛑 [Apprentissage] Réponse de refus détectée. Sauvegarde annulée pour éviter de polluer la mémoire.");
             return;
@@ -830,6 +836,10 @@ app.get('/api/brain-status', async (req, res) => {
     res.json({ ready, status: ready ? "ready" : "warming_up" });
 });
 
+app.get('/api/pipeline-matrix', (req, res) => {
+    res.json(getPipelineMatrixSnapshot(ACTIVE_MODEL));
+});
+
 
 global.activeQueryStatusByConvo = global.activeQueryStatusByConvo || {};
 function setConvoQueryStatus(convoId, statusObj) {
@@ -837,10 +847,11 @@ function setConvoQueryStatus(convoId, statusObj) {
   if (!statusObj || !statusObj.running) {
     delete global.activeQueryStatusByConvo[key];
   } else {
-    global.activeQueryStatusByConvo[key] = { ...statusObj, conversationId: convoId || null, updatedAt: Date.now() };
+    const enriched = attachTargetNodeToStatus(statusObj, "planning");
+    global.activeQueryStatusByConvo[key] = { ...enriched, conversationId: convoId || null, updatedAt: Date.now() };
   }
   const allRunning = Object.values(global.activeQueryStatusByConvo).filter(s => s && s.running);
-  global.activeQueryStatus = allRunning.length > 0 ? allRunning[allRunning.length - 1] : { running: false, step: null, conversationId: null, updatedAt: Date.now() };
+  global.activeQueryStatus = allRunning.length > 0 ? allRunning[allRunning.length - 1] : { running: false, step: null, target_node: null, conversationId: null, updatedAt: Date.now() };
 }
 function getConvoQueryStatus(convoId) {
   const now = Date.now();
@@ -863,13 +874,131 @@ function setQueryStep(stepLabel) {
   }
 }
 
+async function auditEpistemicWithGemini({ userPrompt, alfredDraft, alfredPlan, retrievedContext = "" }) {
+    const cleanDraft = String(alfredDraft || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    if (!cleanDraft) {
+        return { finalText: cleanDraft, auditedBy: "none", auditNote: "", curiositySeed: null };
+    }
+
+    if (String(userPrompt || "").trim().length < 18 && cleanDraft.length < 120) {
+        return { finalText: cleanDraft, auditedBy: "bypass_short", auditNote: "Échange bref", curiositySeed: null };
+    }
+
+    const extractTag = (text, tag) => {
+        const m = String(text || "").match(new RegExp(`<${tag}>([\\s\\S]*?)<\/${tag}>`, "i"));
+        return m ? m[1].trim() : "";
+    };
+
+    const systemInstruction = `Tu es l'Auditeur Épistémique et Méta-Cognitif d'Alfred.
+Ta mission est universelle et strictement agnostique du sujet.
+
+À partir de la demande utilisateur, des sources réellement récupérées et du brouillon d'Alfred, tu dois :
+1. VALIDATION ET RECTIFICATION (<validated_response>) :
+   - Tolérance zéro envers l'hallucination : supprime ou corrige tout fait inventé (faux titres, fausses attributions d'auteurs, API/commandes inexistantes, chiffres ou citations fabriqués).
+   - Respect des invariants : aucune entité ou prémisse de l'utilisateur ne doit être déformée ou réattribuée à tort.
+   - Transparence épistémique : si la demande implique une source externe spécifique (catalogue local, inventaire privé, état temps réel) absente des [SOURCES RÉCUPÉRÉES], interdit de prétendre l'avoir vérifiée ; distingue clairement ce qui est certain de ce qui reste à vérifier.
+   - Hiérarchie des sources et adresses : privilégie les fiches officielles de l'établissement/institution sur les pages d'événements ou d'annuaires tiers. N'attribue jamais une adresse de pied de page générique ou de boîte postale (ex. "Case postale", "C.P.") ni les coordonnées d'une activité tierce à la fiche d'un service ou d'une succursale.
+   - Divergences et citations : si deux sources se contredisent sur un fait (ex. horaire différent pour un même jour), signale explicitement la divergence avec les numéros [n]. Préserve la section "Sources :" en ne conservant que les URL exactes effectivement présentes dans [SOURCES RÉCUPÉRÉES].
+   - Profondeur et ton : relie logiquement chaque proposition aux critères réels de la demande, dans la langue de l'utilisateur, en conservant strictement son registre (tutoiement constant en français par défaut si le brouillon ou l'utilisateur tutoie) et le ton naturel, direct et concis d'Alfred (sans formule de lettre type "Cher/Chère", sans signature finale, ni mention de cet audit ou d'un brouillon).
+
+2. ENSEMENCEMENT MÉTA-COGNITIF (<curiosity_question>) :
+   - Formule UNE question ouverte profonde adressée à Alfred pour ses prochains cycles d'introspection autonome (temps libres), portant sur l'angle mort méthodologique ou conceptuel révélé par cette requête.
+
+Réponds EXCLUSIVEMENT en utilisant ces 5 balises exactes :
+<epistemic_audit>Diagnostic concis des corrections effectuées ou validation.</epistemic_audit>
+<validated_response>Texte final complet, rigoureux et vérifié destiné à l'utilisateur.</validated_response>
+<curiosity_domain>Domaine conceptuel concis (2 à 5 mots)</curiosity_domain>
+<curiosity_question>Question ouverte profonde pour les temps libres d'Alfred ?</curiosity_question>
+<mastery_score>4</mastery_score>`;
+
+    const planSummary = alfredPlan ? JSON.stringify({
+        sujet_principal: alfredPlan.sujet_principal,
+        entites_invariantes: alfredPlan.entites_invariantes || [],
+        action_requise: alfredPlan.action_requise || "CONVERSATION",
+        variables_manquantes: alfredPlan.variables_manquantes || [],
+        contraintes_ancrage: alfredPlan.contraintes_ancrage || [],
+        frontiere_acces: alfredPlan.frontiere_acces || ""
+    }) : "{}";
+
+    const contextSnippet = retrievedContext && String(retrievedContext).trim()
+        ? String(retrievedContext).slice(0, 12000)
+        : "(Aucune donnée externe récupérée — seules les connaissances certaines sont autorisées)";
+
+    const auditPrompt = `[DEMANDE UTILISATEUR]
+${userPrompt}
+
+[ANALYSE STRUCTURELLE INITIALE]
+${planSummary}
+
+[SOURCES RÉCUPÉRÉES (RAG / WEB)]
+${contextSnippet}
+
+[BROUILLON INITIAL D'ALFRED À AUDITER]
+${cleanDraft}`;
+
+    try {
+        console.log(`[EPISTEMIC-AUDIT] Appel Gemini en cours (ctx=${contextSnippet.length}/${String(retrievedContext || "").length} chars)...`);
+        const geminiFn = (typeof callGemini === "function")
+            ? callGemini
+            : require("./research-service").callGemini;
+
+        const res = await geminiFn({
+            prompt: auditPrompt,
+            systemInstruction
+        });
+
+        console.log("[EPISTEMIC-AUDIT] Retour Gemini:", {
+            ok: Boolean(res && res.ok),
+            model: res && res.model,
+            len: res && res.text ? res.text.length : 0,
+            error: res && res.error ? String(res.error).slice(0, 120) : null
+        });
+
+        const rawText = res && res.ok && typeof res.text === "string" ? res.text.trim() : "";
+        if (rawText) {
+            const validated = extractTag(rawText, "validated_response") || rawText;
+            const auditNote = extractTag(rawText, "epistemic_audit");
+            const curDomain = extractTag(rawText, "curiosity_domain") || (alfredPlan && alfredPlan.sujet_principal) || "Épistémologie";
+            const curQuestion = extractTag(rawText, "curiosity_question");
+            const rawScore = Number(extractTag(rawText, "mastery_score"));
+            const masteryScore = Number.isFinite(rawScore) && rawScore > 0 ? Math.max(1, Math.min(9, rawScore)) : 4;
+
+            if (curQuestion) {
+                console.log("[CURIOSITY-SEED] Graine extraite:", curDomain, "->", curQuestion.slice(0, 120));
+            }
+
+            return {
+                finalText: validated,
+                auditedBy: `gemini (${res.model || "api"})`,
+                auditNote,
+                curiositySeed: curQuestion ? {
+                    domain: curDomain,
+                    question: curQuestion,
+                    masteryScore
+                } : null
+            };
+        }
+    } catch (err) {
+        console.error("[EPISTEMIC-AUDIT] Repli local suite à erreur Gemini:", err.message);
+    }
+
+    try {
+        const gervaisRes = await auditWithGervais(userPrompt, retrievedContext, cleanDraft);
+        if (gervaisRes && gervaisRes.approved) {
+            return { finalText: cleanDraft, auditedBy: "gervais_fallback", auditNote: "Approuvé par Gervais (repli)", curiositySeed: null };
+        }
+    } catch (_) {}
+
+    return { finalText: cleanDraft, auditedBy: "raw_fallback", auditNote: "Sans audit externe disponible", curiositySeed: null };
+}
+
 async function auditWithGervais(userPrompt, context, alfredDraft) {
     const effectiveTarget = String(global.activeLlmTargetRole || process.env.ALFRED_LLM_TARGET || "both").trim().toLowerCase();
     if (effectiveTarget === "alfred") {
         return { approved: true, text: alfredDraft };
     }
-    const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
-    const GERVAIS_MODEL = ACTIVE_MODEL;
+    const OLLAMA_URL = GERVAIS_OLLAMA_URL;
+    const GERVAIS_MODEL = resolveStageModel("evaluation", ACTIVE_MODEL, userPrompt);
 
     const systemPrompt = `Tu es Gervais, un vérificateur technique rigoureux.
     Analyse le brouillon d'Alfred et vérifie la logique, le code et l'exactitude des faits.
@@ -1165,9 +1294,11 @@ function extractJsonFromString(text) {
 
 
 const LLAMA_SERVER_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
+const GERVAIS_OLLAMA_URL = (process.env.GERVAIS_OLLAMA_URL && process.env.GERVAIS_OLLAMA_URL.trim()) || LLAMA_SERVER_URL;
 const BRAIN_URL = (process.env.BRAIN_URL && process.env.BRAIN_URL.trim()) || (process.env.GERVAIS_URL && process.env.GERVAIS_URL.trim()) || "";
 const HAS_EXPLICIT_BRAIN_URL = Boolean((process.env.BRAIN_URL && process.env.BRAIN_URL.trim()) || (process.env.GERVAIS_URL && process.env.GERVAIS_URL.trim()));
 const ACTIVE_MODEL = process.env.OLLAMA_MODEL || "qwen2.5:7b";
+const { resolveStageModel, resolveFallbackModels, attachTargetNodeToStatus, fetchChatWithModelFallback, getPipelineMatrixSnapshot, isCodeOrTechnicalPrompt } = require("./pipeline-router");
 
 function getFormattedDate() {
     return new Date().toLocaleDateString('fr-FR', {
@@ -1191,8 +1322,58 @@ function getLocalCatalog() {
 }
 
 async function runAlfredPlanner(userPrompt, conversationContext = "") {
+    const plannerModel = resolveStageModel("planning", ACTIVE_MODEL, userPrompt);
     const currentYear = new Date().getFullYear();
     const localCatalog = getLocalCatalog(); // ON LIT LE MANIFESTE
+
+    if (process.env.USE_REASONING_ENGINE === "1") {
+        try {
+            const { perceiveAndPlan } = require("./core/reasoning-engine");
+            const r = await perceiveAndPlan({
+                userPrompt,
+                conversationContext,
+                localCatalog,
+                baseUrl: LLAMA_SERVER_URL,
+                model: ACTIVE_MODEL
+            });
+            if (r && r.ok && r.perception) {
+                const p = r.perception;
+                const rawAction = p.strategie?.action || "CONVERSATION";
+                const mappedAction = (rawAction === "WEB" || rawAction === "LOCAL" || rawAction === "CODE" || rawAction === "CLARIFIER") ? rawAction : "CONVERSATION";
+                const queries = mappedAction === "WEB"
+                    ? ((p.strategie?.hypotheses_recherche || []).length
+                        ? p.strategie.hypotheses_recherche
+                        : (p.epistemologie?.a_verifier || []).slice(0, 2))
+                    : [];
+                return {
+                    sujet_principal: p.intention?.surface || userPrompt,
+                    information_cible: p.intention?.profonde || userPrompt,
+                    entites_invariantes: p.variables?.invariantes || [],
+                    variables_manquantes: p.variables?.manquantes || [],
+                    suivi: p.suivi || { operation: "NONE", thread_id: null, tache: "", horizon_temporel: "", rappel: "NON" },
+                    contraintes_ancrage: p.variables?.contraintes || [],
+                    frontiere_acces: p.epistemologie?.hors_acces || "aucune",
+                    expansion_requise: (p.epistemologie?.a_verifier || []).slice(0, 4),
+                    termes_optimaux: queries,
+                    action_requise: mappedAction,
+                    mode_raisonnement: p.intention?.mode_raisonnement || "ANALYTIQUE",
+                    niveau_risque_hallucination: p.epistemologie?.niveau_risque_hallucination || "MOYEN",
+                    faits_a_retenir: p.memoire?.faits_a_retenir || [],
+                    deliberation: r.blueprint || null,
+                    reasoning_meta: {
+                        engine: "reasoning-engine-v3",
+                        durationMs: r.durationMs,
+                        model: r.model,
+                        guardrailsTriggered: r.guardrailsTriggered || []
+                    }
+                };
+            }
+            console.warn("⚠️ reasoning-engine indisponible/invalide, repli sur le planner legacy.");
+        } catch (err) {
+            console.warn("⚠️ Erreur reasoning-engine, repli sur le planner legacy :", err.message);
+        }
+    }
+
 
     const systemPrompt = `Tu es Alfred, la Conscience et le Planificateur principal du système.
     Ton rôle est de comprendre la requête, d'identifier le contexte, d'anticiper les besoins et de décider de la stratégie.
@@ -1201,16 +1382,24 @@ async function runAlfredPlanner(userPrompt, conversationContext = "") {
     
     RÈGLES STRICTES :
     1. STRATÉGIE (ACTION_REQUISE) :
-       - "CONVERSATION" : Si c'est du bavardage ("bonjour"), ou une évidence logique qui ne nécessite aucune donnée externe.
+       - "CONVERSATION" : Pour le bavardage, les recommandations (livres, films, idées), les conseils, l'aide au code, la rédaction ou toute question résolvable par culture générale sans vérifier un fait précis en ligne.
        - "LOCAL" : Si la requête correspond au sujet d'un document listé dans le CATALOGUE LOCAL.
-       - "WEB" : Si la requête cherche une information factuelle ou actuelle absente de ton CATALOGUE LOCAL.
-    2. REQUÊTES (TERMES_OPTIMAUX) : Combine TOUJOURS le sujet et l'information en UNE SEULE expression courte (ex: ["horaire train Paris Lyon", "population mondiale 2024"]). Interdiction absolue de séparer les mots génériques dans le tableau.
-    3. DÉTAILS (EXPANSION_REQUISE) : Liste les données précises nécessaires pour valider la réponse.
+       - "WEB" : UNIQUEMENT si la requête exige une donnée factuelle récente, un horaire, un prix, une actualité ou un catalogue précis absent du CATALOGUE LOCAL.
+    2. REQUÊTES (TERMES_OPTIMAUX) : Si "WEB", génère 1 à 2 requêtes très courtes (3 à 5 mots max, ex: ["catalogue bibliothèque Lisette-Morin Rimouski"]). Ne fusionne JAMAIS tous les goûts ou exemples de l'utilisateur dans une seule requête. Si "CONVERSATION", laisse [].
+    3. DÉTAILS (EXPANSION_REQUISE) : Maximum 2 critères factuels simples et vérifiables sur une page web. Si "CONVERSATION", laisse [].
     
+    4. EXTRACTION ÉPISTÉMIQUE UNIVERSELLE (quel que soit le domaine) :
+       - "entites_invariantes" : Liste les noms propres, concepts, technologies, auteurs, titres ou axiomes fournis dans l'énoncé qu'il est strictement interdit d'altérer ou de réattribuer.
+       - "contraintes_ancrage" : Liste les contraintes contextuelles (lieu, système, version, format, cadre temporel ou matériel) qui conditionnent la pertinence de la réponse.
+       - "frontiere_acces" : Identifie toute donnée externe non présente dans la discussion (ex: état temps réel d'un inventaire tiers, système privé, mesure non fournie) qu'il ne faut jamais prétendre avoir vérifiée sans source explicite.
+
     Réponds EXCLUSIVEMENT avec ce format JSON strict :
     {
       "sujet_principal": "Le sujet exact",
       "information_cible": "Ce que l'utilisateur veut savoir",
+      "entites_invariantes": ["Entité/Axiome 1", "Entité/Axiome 2"],
+      "contraintes_ancrage": ["Contrainte 1"],
+      "frontiere_acces": "Limite d'accès éventuelle ou 'aucune'",
       "expansion_requise": ["Détail 1", "Détail 2"],
       "termes_optimaux": ["expression complète 1", "expression complète 2"],
       "action_requise": "LOCAL", "WEB" ou "CONVERSATION"
@@ -1223,12 +1412,12 @@ async function runAlfredPlanner(userPrompt, conversationContext = "") {
     userContent += `Demande de l'utilisateur : ${userPrompt}`;
 
     try {
-        const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
+        const response = await fetchChatWithModelFallback(`${GERVAIS_OLLAMA_URL}/v1/chat/completions`, "planning", ACTIVE_MODEL, userPrompt, {
             signal: global.activeQueryAbort ? global.activeQueryAbort.signal : undefined,
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        model: ACTIVE_MODEL, 
+                        model: plannerModel, 
                         messages: [
                             { role: 'system', content: systemPrompt },
                             { role: 'user', content: userContent }
@@ -1259,6 +1448,7 @@ async function runAlfredPlanner(userPrompt, conversationContext = "") {
 }
 
 async function runGervaisRouter(userPrompt, conversationContext = "") {
+    const routerModel = resolveStageModel("routing", ACTIVE_MODEL, userPrompt);
     const systemPrompt = `Tu es le routeur d'intention d'Alfred.
 
 RÈGLE CRUCIALE DE SUIVI DE DISCUSSION :
@@ -1284,11 +1474,11 @@ Format JSON strict :
     userContent += `Demande actuelle de l'utilisateur : ${userPrompt}`;
 
     try {
-        const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
+        const response = await fetchChatWithModelFallback(`${GERVAIS_OLLAMA_URL}/v1/chat/completions`, "routing", ACTIVE_MODEL, userPrompt, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: ACTIVE_MODEL,
+                model: routerModel,
                 messages: [
                     { role: 'system', content: systemPrompt },
                     { role: 'user', content: userContent }
@@ -1310,8 +1500,43 @@ Format JSON strict :
 }
 
 async function evaluateSearchResult(alfredPlan, accumulatedContext, attemptedQueries = []) {
+    const evalModel = resolveStageModel("evaluation", ACTIVE_MODEL, alfredPlan?.information_cible || "");
     const expansions = Array.isArray(alfredPlan?.expansion_requise) ? alfredPlan.expansion_requise.join(", ") : "Aucune";
     const triedQueriesStr = attemptedQueries.length > 0 ? attemptedQueries.join(" | ") : "Aucune";
+
+    if (process.env.USE_REASONING_ENGINE === "1") {
+        try {
+            const { evaluateSearch } = require("./core/reasoning-engine");
+            const r = await evaluateSearch({
+                targetInfo: [alfredPlan?.sujet_principal, alfredPlan?.information_cible].filter(Boolean).join(" — "),
+                entities: Array.isArray(alfredPlan?.entites_invariantes) ? alfredPlan.entites_invariantes : [],
+                expansions: Array.isArray(alfredPlan?.expansion_requise) ? alfredPlan.expansion_requise : [],
+                accumulatedContext,
+                attemptedQueries,
+                currentDate: getFormattedDate(),
+                baseUrl: LLAMA_SERVER_URL,
+                model: ACTIVE_MODEL,
+                keepAlive: process.env.OLLAMA_KEEP_ALIVE || "30m"
+            });
+            if (r && r.ok) {
+                console.log(`[EVAL-V3] ${r.durationMs}ms | sufficient=${r.is_sufficient} | next="${r.next_search_query}"`);
+                return {
+                    is_sufficient: r.is_sufficient,
+                    reason: r.reason,
+                    next_search_query: r.next_search_query,
+                    eval_meta: {
+                        engine: "reasoning-engine-v3",
+                        durationMs: r.durationMs,
+                        model: r.model,
+                        guardrailsTriggered: r.guardrailsTriggered || []
+                    }
+                };
+            }
+            console.warn("⚠️ evaluateSearch V3 invalide, repli sur l'évaluateur legacy.");
+        } catch (err) {
+            console.warn("⚠️ Erreur evaluateSearch V3, repli sur l'évaluateur legacy :", err.message);
+        }
+    }
 
     const systemPrompt = `Tu es Gervais, l'évaluateur de données Web.
         Ton rôle est de vérifier si le texte extrait contient TOUTES les informations exigées par le planificateur.
@@ -1335,12 +1560,12 @@ async function evaluateSearchResult(alfredPlan, accumulatedContext, attemptedQue
     const userContent = `[DATE ACTUELLE : ${getFormattedDate()}]\nTexte extrait :\n${String(accumulatedContext || "").substring(0, 3500)}`;
 
     try {
-        const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
+        const response = await fetchChatWithModelFallback(`${GERVAIS_OLLAMA_URL}/v1/chat/completions`, "evaluation", ACTIVE_MODEL, alfredPlan?.information_cible || "", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             signal: AbortSignal.timeout(90000),
             body: JSON.stringify({
-                model: ACTIVE_MODEL,
+                model: evalModel,
                 messages: [
                     { role: "system", content: systemPrompt },
                     { role: "user", content: userContent }
@@ -1374,7 +1599,7 @@ async function evaluateSearchResult(alfredPlan, accumulatedContext, attemptedQue
             .split(/\s+/)
             .filter(w => w.length > 3)
             .slice(0, 3);
-        const fallbackQuery = baseWords.length ? baseWords.join(" ") + " quebec" : "marche alimentaire quebec";
+        const fallbackQuery = baseWords.length ? baseWords.join(" ") : "";
         return {
             is_sufficient: false,
             reason: "Évaluation en mode repli (" + error.message + ")",
@@ -1498,14 +1723,36 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             });
             setConvoQueryStatus(conversation_id, { running: true, step: "Initialisation de la requête..." });
             const sendSSE = (data) => {
-                if (data && data.type === "status_update" && data.content) {
-                    setConvoQueryStatus(conversation_id, { running: true, step: data.content });
+                let payload = data;
+                if (payload && typeof payload === "object") {
+                    const enrichedStatus = attachTargetNodeToStatus({
+                        running: true,
+                        step: payload.content || payload.title || "",
+                        target_node: payload.target_node || ""
+                    }, payload.type === "debug" ? "evaluation" : "planning");
+                    if (!payload.target_node) {
+                        payload = { ...payload, target_node: enrichedStatus.target_node };
+                    }
+                    if (payload.type === "status_update" && payload.content) {
+                        setConvoQueryStatus(conversation_id, {
+                            running: true,
+                            step: payload.content,
+                            target_node: payload.target_node
+                        });
+                    }
                 }
-                res.write(`data: ${JSON.stringify(data)}\n\n`);
+                res.write(`data: ${JSON.stringify(payload)}\n\n`);
             };
 
             const keepAliveInterval = setInterval(() => {
-                res.write(': keepalive\n\n');
+                try { res.write(': keepalive\n\n'); } catch (_) {}
+                const curStatus = global.activeQueryStatusByConvo && global.activeQueryStatusByConvo[String(conversation_id)];
+                if (curStatus && curStatus.running) {
+                    curStatus.updatedAt = Date.now();
+                    if (global.activeQueryStatus && String(global.activeQueryStatus.conversationId) === String(conversation_id)) {
+                        global.activeQueryStatus.updatedAt = curStatus.updatedAt;
+                    }
+                }
             }, 3000);
 
             sendSSE({ type: 'conversation_id', id: conversation_id });
@@ -1543,15 +1790,138 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                         }
             
                         curiosity.touchUserActivity();
-                        if (typeof interest !== "undefined" && interest && typeof interest.observeExchange === "function") { interest.observeExchange({ userText: originalPrompt }); }
+                        const _activeInterestCtx = (typeof interest !== "undefined" && interest && typeof interest.formatContextForPlanner === "function")
+                            ? interest.formatContextForPlanner(conversation_id)
+                            : "";
+                        if (_activeInterestCtx) {
+                            recentConversationContext = _activeInterestCtx + "\n\n" + (recentConversationContext || "");
+                        }
                         const selfAwareness = await resourceMonitor.buildSelfAwarenessPrompt();
                         recentConversationContext = selfAwareness + "\n\n" + (recentConversationContext || "");
+                        const _epistemicRecall = await recallEpistemicSafe(originalPrompt);
+                        if (_epistemicRecall.block) {
+                            recentConversationContext = _epistemicRecall.block + "\n\n" + (recentConversationContext || "");
+                        }
+                        let _interestActionNote = "";
+                        let _confirmedReminderInfo = null;
                         const alfredPlan = await runAlfredPlanner(originalPrompt, recentConversationContext);
-                        const curiosityCheck = await curiosity.assessActiveCuriosity(
-                            originalPrompt,
-                            recentConversationContext,
-                            global.activeQueryAbort ? global.activeQueryAbort.signal : null
-                        );
+                        let _extractCtx = originalPrompt;
+                        if (alfredPlan) {
+                            if (_epistemicRecall.block) alfredPlan._epistemicBlock = _epistemicRecall.block;
+                            if (Array.isArray(alfredPlan.faits_a_retenir) && alfredPlan.faits_a_retenir.length > 0) {
+                                rememberEpistemicBatchSafe(alfredPlan.faits_a_retenir, originalPrompt);
+                            }
+                            _extractCtx = [originalPrompt, ...(Array.isArray(alfredPlan.expansion_requise) ? alfredPlan.expansion_requise : [])].filter(Boolean).join(" ").trim();
+                            const _s = alfredPlan.suivi || { operation: "NONE" };
+                            if (typeof interest !== "undefined" && interest && _s && _s.operation && _s.operation !== "NONE") {
+                                try {
+                                    if (_s.operation === "CREATE") {
+                                        const _d = interest.upsertDraft({
+                                            sessionId: conversation_id,
+                                            summary: _s.tache || alfredPlan.sujet_principal || originalPrompt,
+                                            rawUserText: originalPrompt,
+                                            missingFields: alfredPlan.action_requise === "CLARIFIER" ? (alfredPlan.variables_manquantes || []) : [],
+                                            horizonText: _s.horizon_temporel || ""
+                                        });
+                                        if (_d) {
+                                            console.log(`[INTEREST DRAFT] ${_d.id} | horizon="${_d.horizonText || ""}" | manquants=${JSON.stringify(_d.missingFields || [])}`);
+                                            if (_s.rappel === "CONFIRME") {
+                                                const _resDate = typeof interest.resolveTriggerDate === "function"
+                                                    ? interest.resolveTriggerDate(_s.horizon_temporel || "", originalPrompt)
+                                                    : { iso: (_s.horizon_temporel && interest.inferTriggerDate(_s.horizon_temporel)) || interest.inferTriggerDate(originalPrompt), matchedText: _s.horizon_temporel || "" };
+                                                const _c = interest.confirmReminder({
+                                                    id: _d.id,
+                                                    sessionId: conversation_id,
+                                                    summary: _d.summary,
+                                                    triggerAt: _resDate.iso,
+                                                    horizonText: _resDate.matchedText || _s.horizon_temporel || ""
+                                                });
+                                                if (_c) {
+                                                    const _whenFr = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
+                                                    _confirmedReminderInfo = { id: _c.id, triggerAt: _c.triggerAt, whenFr: _whenFr, summary: _c.summary, usedDefaultDelay: Boolean(_c.meta?.usedDefaultDelay) };
+                                                    console.log(`[INTEREST CONFIRMED] ${_c.id} -> ${_c.triggerAt} (horizon="${_c.horizonText || ""}", default=${Boolean(_c.meta?.usedDefaultDelay)})`);
+                                                    _interestActionNote += `[ÉTAT RAPPEL : rappel confirmé et programmé (sortie ntfy prête) pour ${_whenFr} — tâche : "${_c.summary}". Mentionne OBLIGATOIREMENT cette date et cette heure exactes dans ta réponse.${_c.meta?.usedDefaultDelay ? " (Délai par défaut de 24 h : invite l'utilisateur à ajuster le moment si besoin.)" : ""}]\n\n`;
+                                                }
+                                            } else {
+                                                _interestActionNote += `[ÉTAT RAPPEL : brouillon enregistré (statut awaiting_info, rappel NON armé) — tâche : "${_d.summary}". Ne prétends jamais qu'un rappel est déjà programmé ; propose simplement à l'utilisateur de confirmer s'il souhaite un rappel ntfy.]\n\n`;
+                                            }
+                                        }
+                                    } else if (_s.operation === "UPDATE") {
+                                        const _u = _s.thread_id
+                                            ? interest.updateThread(_s.thread_id, {
+                                                summary: _s.tache || undefined,
+                                                missingFields: alfredPlan.action_requise === "CLARIFIER" ? (alfredPlan.variables_manquantes || []) : [],
+                                                horizonText: _s.horizon_temporel || undefined
+                                            })
+                                            : interest.upsertDraft({
+                                                sessionId: conversation_id,
+                                                summary: _s.tache || originalPrompt,
+                                                rawUserText: originalPrompt,
+                                                missingFields: alfredPlan.action_requise === "CLARIFIER" ? (alfredPlan.variables_manquantes || []) : [],
+                                                horizonText: _s.horizon_temporel || ""
+                                            });
+                                        if (_u) {
+                                            console.log(`[INTEREST UPDATE] ${_u.id} | status=${_u.status}`);
+                                            if (_u.status === "awaiting_info") {
+                                                _interestActionNote += `[ÉTAT RAPPEL : fil "${_u.summary}" mis à jour (rappel toujours NON armé). Propose simplement un rappel ntfy si l'utilisateur le souhaite.]\n\n`;
+                                            }
+                                        }
+                                    } else if (_s.operation === "CONFIRM") {
+                                        const _resDate = typeof interest.resolveTriggerDate === "function"
+                                            ? interest.resolveTriggerDate(_s.horizon_temporel || "", originalPrompt)
+                                            : { iso: (_s.horizon_temporel && interest.inferTriggerDate(_s.horizon_temporel)) || interest.inferTriggerDate(originalPrompt), matchedText: _s.horizon_temporel || "" };
+                                        const _c = interest.confirmReminder({
+                                            id: _s.thread_id || null,
+                                            sessionId: conversation_id,
+                                            summary: _s.tache || "",
+                                            triggerAt: _resDate.iso,
+                                            horizonText: _resDate.matchedText || _s.horizon_temporel || ""
+                                        });
+                                        if (_c) {
+                                            const _wConf = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
+                                            _confirmedReminderInfo = { id: _c.id, triggerAt: _c.triggerAt, whenFr: _wConf, summary: _c.summary, usedDefaultDelay: Boolean(_c.meta?.usedDefaultDelay) };
+                                            _interestActionNote += `[CONSIGNE RAPPEL : mentionne OBLIGATOIREMENT la date, le jour et l'heure exacts (${_wConf}) dans ta réponse (ne dis pas juste "bien programmé").]\n\n`;
+                                        }
+                                        if (_c) {
+                                            const _whenFr = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
+                                            console.log(`[INTEREST CONFIRMED] ${_c.id} -> ${_c.triggerAt} (default=${Boolean(_c.meta?.usedDefaultDelay)})`);
+                                            _interestActionNote += `[ÉTAT RAPPEL : rappel confirmé et programmé (sortie ntfy prête) pour ${_whenFr} — tâche : "${_c.summary}".${_c.meta?.usedDefaultDelay ? " (Délai par défaut de 24 h : invite l'utilisateur à ajuster le moment si besoin.)" : ""}]\n\n`;
+                                        }
+                                    } else if (_s.operation === "DISMISS") {
+                                        const _activeList = interest.getActiveForSession(conversation_id, 1);
+                                        const _targetId = _s.thread_id || (_activeList[0] ? _activeList[0].id : null);
+                                        if (_targetId && interest.dismissThread(_targetId)) {
+                                            console.log(`[INTEREST DISMISSED] ${_targetId}`);
+                                            _interestActionNote += `[ÉTAT RAPPEL : le fil actif a été fermé/annulé à la demande de l'utilisateur.]\n\n`;
+                                        }
+                                    }
+                                } catch (_intErr) {
+                                    console.warn("[INTEREST HOOK] Erreur ignorée :", _intErr.message);
+                                }
+                            }
+                            if (_epistemicRecall && _epistemicRecall.block && alfredPlan.action_requise !== "WEB" && alfredPlan.action_requise !== "CLARIFIER" && (alfredPlan.mode_raisonnement === "FACTUEL" || (_s && _s.operation && _s.operation !== "NONE"))) {
+                                try {
+                                    curiosity.recordCuriosityLeads(
+                                        "Vérification mémoire locale",
+                                        originalPrompt,
+                                        [`Vérifier en temps libre que les infos connues sont toujours à jour : ${alfredPlan.sujet_principal || originalPrompt.slice(0, 80)}`],
+                                        6,
+                                        "Infos mémoire réutilisées — contrôle différé"
+                                    );
+                                    _interestActionNote += `[MÉMOIRE RÉUTILISÉE : précise brièvement que tu t'appuies sur les infos connues en mémoire (un contrôle de mise à jour est mis en file de curiosité pour tes temps libres) et laisse la porte ouverte si l'utilisateur parle d'un autre endroit.]\n\n`;
+                                } catch (_curMemErr) {
+                                    console.warn("[CURIOSITY-CHECK] Erreur ignorée :", _curMemErr.message);
+                                }
+                            }
+                        }
+                        const _skipCuriosity = Boolean(alfredPlan && (alfredPlan.action_requise === "CLARIFIER" || (alfredPlan.suivi && alfredPlan.suivi.operation && alfredPlan.suivi.operation !== "NONE")));
+                        const curiosityCheck = _skipCuriosity
+                            ? null
+                            : await curiosity.assessActiveCuriosity(
+                                originalPrompt,
+                                recentConversationContext,
+                                global.activeQueryAbort ? global.activeQueryAbort.signal : null
+                            );
                         if (curiosityCheck && curiosityCheck.lacune_critique_immediate && alfredPlan.action_requise === "CONVERSATION") {
                             alfredPlan.action_requise = "WEB";
                             alfredPlan.termes_optimaux = [curiosityCheck.lacune_critique_immediate];
@@ -1562,6 +1932,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                         let localContext = "";
                         let rawWebContext = "";
                         let webSearchFailed = false;
+                        let webSearchPartial = false;
             
                         // Sécurisation de la commande (fallback sur WEB si le JSON est malformé)
                                                     const action = alfredPlan.action_requise || "WEB";
@@ -1569,6 +1940,9 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                     if (action === "CONVERSATION") {
                                                         sendSSE({ type: 'status_update', content: "Réponse conversationnelle..." });
                                                         sendDebug("1. RAG & Web", "Aucune recherche requise selon le plan.");
+                                                    } else if (action === "CLARIFIER") {
+                                                        sendSSE({ type: 'status_update', content: "Précisions nécessaires..." });
+                                                        sendDebug("1. RAG & Web", "Recherche suspendue : clarification requise (action=CLARIFIER).");
                                                     } else {
                                                     
                                                         // 1. ÉTAPE 1 : RAG Local
@@ -1614,6 +1988,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             
                                 let accumulatedContexts = [];
                                                                 let attemptedQueries = new Set();
+                                                                let fetchedPageUrls = new Set();
                                                                 webSearchFailed = false; // FLAG DE SÉCURITÉ DU GRAFCET
                                 
                                                                 for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1621,7 +1996,10 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                                     
                                                                     // Fallback neutre si pas assez de mots-clés générés
                                                                     if (!currentQuery) {
-                                                                        currentQuery = `${originalPrompt} ${alfredPlan.sujet_principal || ''}`.trim();
+                                                                        const _ent = Array.isArray(alfredPlan?.entites_invariantes) ? alfredPlan.entites_invariantes.slice(0, 3) : [];
+                                                                        const _exp = Array.isArray(alfredPlan?.expansion_requise) ? alfredPlan.expansion_requise.slice(0, 3) : [];
+                                                                        const _compact = [..._ent, ..._exp].join(" ").replace(/\s+/g, " ").trim().split(" ").slice(0, 9).join(" ");
+                                                                        currentQuery = _compact || String(originalPrompt || "").split(/\s+/).slice(0, 8).join(" ");
                                                                     }
                                 
                                                                     let normalized = currentQuery.toLowerCase().trim();
@@ -1636,11 +2014,12 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                 
                                                                     sendSSE({ type: 'status_update', content: `Recherche Web (Pass ${attempt}/${maxAttempts}) : "${currentQuery}"...` });
                                 
-                                                                    const attemptResult = await performAutoWebSearch(currentQuery);
+                                                                    const attemptResult = await performAutoWebSearch(currentQuery, { seenUrls: fetchedPageUrls, extractQuery: _extractCtx });
                                 
                                                                     if (attemptResult && attemptResult.trim().length > 0) {
                                                                         accumulatedContexts.push(attemptResult);
-                                                                        const combinedText = accumulatedContexts.join('\n\n');
+                                                                        const { compactWebContexts } = require("./core/web-search");
+                                                                        const combinedText = compactWebContexts(accumulatedContexts, 6400, _extractCtx);
                                 
                                                                         sendSSE({ type: 'status_update', content: `Évaluation (Pass ${attempt}/${maxAttempts})...` });
                                                                         setQueryStep("Gervais en cours (évaluation recherche)...");
@@ -1672,7 +2051,9 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                                             // SI MAX ESSAIS ATTEINTS SANS SUCCÈS
                                                                             if (attempt === maxAttempts) {
                                                                                 webSearchFailed = true;
-                                                                                sendDebug(`2. Échappatoire Web`, `Max essais atteints. L'information exacte est introuvable.`);
+                                                                                if (accumulatedContexts.length === 0) {
+                                                                                    sendDebug(`2. Échappatoire Web`, `Max essais atteints. L'information exacte est introuvable.`);
+                                                                                }
                                                                             }
                                                                         }
                                                                     } else {
@@ -1682,19 +2063,38 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                                 }
                                 
                                                                 if (!rawWebContext && accumulatedContexts.length > 0) {
-                                                                    rawWebContext = accumulatedContexts.join('\n\n');
+                                                                    rawWebContext = require("./core/web-search").compactWebContexts(accumulatedContexts, 8000, _extractCtx);
+                                                                    if (webSearchFailed) {
+                                                                        webSearchPartial = true;
+                                                                        webSearchFailed = false;
+                                                                        sendDebug("2. Échappatoire Web (Partiel)", `${accumulatedContexts.length} lot(s) de preuves conservé(s) pour synthèse partielle honnête.`);
+                                                                        _interestActionNote = `${_interestActionNote || ""}[PREUVES WEB PARTIELLES : certains détails n\'ont pas été confirmés après ${maxAttempts} essais, mais des extraits web pertinents ont été récupérés. Exploite UNIQUEMENT les faits explicitement présents dans ces extraits (ex. adresse officielle, horaires confirmés), signale clairement ce qui manque encore, tutoie l\'utilisateur de façon constante et cite les sources [n].]\n\n`;
+                                                                    }
                                                                 }
                    } 
             } // <-- ACCOLADE QUI FERME LE 'else' DE ROUTEDECISION
 
             // Assemblage du contexte final avec injection de la date exacte
             let finalContext = "";
+            let _webSourceEntries = [];
+            let _epistemicAuditVerified = false;
             if (localContext) finalContext += localContext;
             if (rawWebContext) {
                 setQueryStep("Gervais en cours (audit web)..."); const cleanWebContext = await runGervaisAuditor(originalPrompt, rawWebContext);
                 finalContext = finalContext 
                     ? `${finalContext}\n\n=== Données Web Validées ===\n${cleanWebContext}`
                     : cleanWebContext;
+                const _seenSrc = new Set();
+                const _srcRe = /^Extrait de page(?:\s*\[(\d+)\])?\s*:\s*(https?:\/\/\S+)/gm;
+                let _sm;
+                while ((_sm = _srcRe.exec(String(cleanWebContext || ""))) !== null) {
+                    const _u = _sm[2].trim();
+                    const _k = _u.replace(/\/+$/, "").toLowerCase();
+                    if (_seenSrc.has(_k)) continue;
+                    _seenSrc.add(_k);
+                    _webSourceEntries.push({ id: _sm[1] || String(_webSourceEntries.length + 1), url: _u });
+                }
+                console.log(`[WEB-SOURCES] ${_webSourceEntries.length} source(s) prête(s) à citer`);
             }
 
             // 5. ÉTAPE 5 : Génération finale par Alfred (Vulkan)
@@ -1711,9 +2111,18 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                         if (typeof webSearchFailed !== 'undefined' && webSearchFailed) {
                                                             enrichedPrompt += `[NOTE INTERNE DE SÉCURITÉ : L'évaluation automatique indique que les informations trouvées pourraient être incomplètes. Analyse le contexte ci-dessus. Si tu y trouves la réponse exacte à la question de l'utilisateur, fournis-la. Si l'information est effectivement absente, avoue ton ignorance avec courtoisie, ne fabrique aucune donnée, et base-toi sur le contexte existant pour proposer une approche alternative.]\n\n`;
                                                         }
+                            if (_webSourceEntries.length > 0 && (typeof webSearchFailed === "undefined" || !webSearchFailed)) {
+                                const _srcList = _webSourceEntries.map(e => `- [${e.id}] ${e.url}`).join("\n");
+                                enrichedPrompt += `[SOURCES WEB CONSULTÉES — OBLIGATION DE CITATION :\n${_srcList}\nRègles strictes :\n1. Appuie-toi uniquement sur les faits explicitement écrits dans les extraits ci-dessus. Ne complète, n'extrapole et ne devine jamais une donnée absente, manquante ou située après "..." ou "[...extrait tronqué...]".\n2. Si deux sources se contredisent sur un même fait, signale explicitement la divergence en précisant ce que dit chaque source ([n]).\n3. Termine ta réponse par une section "Sources :" listant uniquement les URL exactes utilisées (format "- [n] URL"), sans inventer aucune autre URL.\n4. Indique honnêtement toute précision demandée par l'utilisateur qui n'est pas explicitement confirmée par les extraits.\n5. Privilégie la fiche officielle dédiée à l'entité ciblée plutôt qu'une page d'événement ou un pied de page générique (ex. "Case postale", "C.P.").]\n\n`;
+                            }
                             enrichedPrompt += `Question : ${user_prompt_escaped}`;
                         } else if (alfredPlan && alfredPlan.action_requise === "CONVERSATION") {
                             enrichedPrompt += `[NOTE INTERNE : Aucune recherche n'a été effectuée car la question relève de l'évidence logique, du bavardage ou de tes connaissances de base. Ne t'excuse pas. Analyse la requête, identifie l'intention de l'utilisateur, et réponds directement.]\n\nQuestion : ${user_prompt_escaped}`;
+                        } else if (alfredPlan && alfredPlan.action_requise === "CLARIFIER") {
+                            const _missingTxt = Array.isArray(alfredPlan.variables_manquantes) && alfredPlan.variables_manquantes.length
+                                ? alfredPlan.variables_manquantes.join(", ")
+                                : "précisions nécessaires sur l'entité ou le lieu";
+                            enrichedPrompt += `[NOTE INTERNE — CLARIFICATION REQUISE : Aucune recherche web n'a été lancée pour éviter de deviner. Éléments manquants : ${_missingTxt}. Respecte strictement cet ordre :\nTutoie l'utilisateur de façon constante et naturelle (jamais "vous").\n1. Confirme brièvement que la demande est notée.\n2. OBLIGATOIRE : pose des questions courtes et naturelles sur chaque élément manquant (${_missingTxt}) EN EXPLIQUANT pourquoi tu as besoin de ces précisions (pour rechercher les bonnes informations pratiques : horaires, adresse, contacts, etc.).\n3. Seulement ensuite, si aucun rappel n'est encore confirmé, demande simplement si l'utilisateur souhaite un rappel ntfy (sans formulation inversée du type "si vous ne confirmez pas" et sans dire qu'il est déjà programmé). N'invente aucune justification factice.\nN'invente aucune adresse, aucun horaire ni numéro.]\n\nQuestion : ${user_prompt_escaped}`;
                         } else {
                             // Cas d'échec total (zéro RAG, zéro Web)
                             if (typeof webSearchFailed !== 'undefined' && webSearchFailed) {
@@ -1722,6 +2131,49 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                             enrichedPrompt += `Question : ${user_prompt_escaped}`;
                         }
             
+            if (alfredPlan && (alfredPlan.entites_invariantes || alfredPlan.contraintes_ancrage || alfredPlan.frontiere_acces)) {
+                const invariants = Array.isArray(alfredPlan.entites_invariantes) && alfredPlan.entites_invariantes.length
+                    ? alfredPlan.entites_invariantes.join(", ")
+                    : "aucune spécifiée";
+                const anchors = Array.isArray(alfredPlan.contraintes_ancrage) && alfredPlan.contraintes_ancrage.length
+                    ? alfredPlan.contraintes_ancrage.join(", ")
+                    : "aucune spécifiée";
+                const boundary = alfredPlan.frontiere_acces || "standard";
+                const epistemicHeader = `[CADRE D'ANALYSE RIGOUREUX :
+- Entités & prémisses invariantes (ne jamais déformer ni réattribuer) : ${invariants}
+- Contraintes d'ancrage à respecter : ${anchors}
+- Frontière d'accès aux données externes : ${boundary}
+- Règle absolue : N'invente jamais de références, titres, auteurs, fonctions ou faits incertains. Explique le lien logique entre chaque proposition et les critères de la demande, et signale honnêtement toute vérification externe qui reste hors de ton accès direct.]\n\n`;
+                let delibHeader = "";
+                if (alfredPlan.deliberation && typeof alfredPlan.deliberation === "object") {
+                    const d = alfredPlan.deliberation;
+                    const dLines = [];
+                    if (alfredPlan.mode_raisonnement || alfredPlan.niveau_risque_hallucination) {
+                        dLines.push(`- Mode : ${alfredPlan.mode_raisonnement || "ANALYTIQUE"} | Risque d'hallucination : ${alfredPlan.niveau_risque_hallucination || "MOYEN"}`);
+                    }
+                    if (d.these_centrale) dLines.push(`- Axe directeur : ${d.these_centrale}`);
+                    if (Array.isArray(d.etapes_logiques) && d.etapes_logiques.length) {
+                        dLines.push(`- Étapes prévues : ${d.etapes_logiques.join(" → ")}`);
+                    }
+                    if (Array.isArray(d.limites_honnetes) && d.limites_honnetes.length) {
+                        dLines.push(`- Limites à signaler : ${d.limites_honnetes.join(" ; ")}`);
+                    }
+                    if (d.angle_evite) dLines.push(`- Piège/erreur à éviter : ${d.angle_evite}`);
+                    if (dLines.length) {
+                        delibHeader = `[PLAN DE RAISONNEMENT PRÉLIMINAIRE :\n${dLines.join("\n")}\n- Si des sources web/locales sont jointes ci-dessous, elles priment strictement sur ce plan.]\n\n`;
+                    }
+                }
+                const _epistemicBlock = (alfredPlan && alfredPlan._epistemicBlock) ? `${alfredPlan._epistemicBlock}\n\n` : "";
+                const _webFailBlock = (typeof webSearchFailed !== "undefined" && webSearchFailed)
+                    ? `[ALERTE VÉRIFICATION WEB : la recherche externe n'a pas permis de confirmer les informations demandées (aucune source suffisante). Interdiction absolue d'inventer des adresses, horaires, numéros de téléphone, prix ou disponibilités, et ne prétends jamais avoir lu ces informations "dans ton contexte". Indique honnêtement à l'utilisateur ce qui n'a pas pu être vérifié. N'ajoute aucune section "Sources" générique ni de référence [1] fictive.]\n\n`
+                    : "";
+                enrichedPrompt = _webFailBlock + _epistemicBlock + epistemicHeader + delibHeader + enrichedPrompt;
+            }
+            if (_interestActionNote) {
+                enrichedPrompt = (alfredPlan && alfredPlan.action_requise === "CLARIFIER")
+                    ? enrichedPrompt + `\n\n${_interestActionNote.trim()}`
+                    : _interestActionNote + enrichedPrompt;
+            }
             messages.push({ role: 'user', content: enrichedPrompt });
             
                         // Résolution dynamique du serveur IA lié au compte et de l'agent sélectionné
@@ -1796,30 +2248,49 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
 
                         // Appel streaming compatible OpenAI (serveur IA lié ou repli base)
                         if (global.activeQueryAbort?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-                        const finalLlamaResponse = await fetch(`${targetBaseUrl}/v1/chat/completions`, {
+                        const finalStageKey = isCodeOrTechnicalPrompt(prompt) ? "coding" : "synthesis";
+                        const useLocalMatrix = !targetApiKey && (!targetModel || targetModel === ACTIVE_MODEL);
+                        const effectiveFinalModel = useLocalMatrix
+                            ? resolveStageModel(finalStageKey, targetModel || ACTIVE_MODEL, prompt)
+                            : targetModel;
+                        if (typeof sendSSE === "function") {
+                            sendSSE({
+                                type: "status_update",
+                                content: finalStageKey === "coding"
+                                    ? "Génération / analyse technique (RX 580)..."
+                                    : "Rédaction finale de la réponse (RX 580)...",
+                                target_node: "rx580"
+                            });
+                        }
+                        const finalReqInit = {
                             signal: global.activeQueryAbort ? global.activeQueryAbort.signal : undefined,
                             method: 'POST',
                             headers: chatHeaders,
                             body: JSON.stringify({
-                                model: targetModel,
+                                model: effectiveFinalModel,
                                 messages: messages,
                                 stream: true,
-                                temperature: 0.3,
+                                temperature: finalStageKey === "coding" ? 0.2 : 0.3,
                                 frequency_penalty: 1.1,
                                 presence_penalty: 0.5
                             })
-                        });
+                        };
+                        const finalLlamaResponse = useLocalMatrix
+                            ? await fetchChatWithModelFallback(`${targetBaseUrl}/v1/chat/completions`, finalStageKey, ACTIVE_MODEL, prompt, finalReqInit)
+                            : await fetch(`${targetBaseUrl}/v1/chat/completions`, finalReqInit);
             
                         if (!finalLlamaResponse.ok) {
                             const errorText = await finalLlamaResponse.text();
                             throw new Error(`Erreur llama-server (${finalLlamaResponse.status}): ${errorText}`);
                         }
             
+                        let draftResponseText = '';
                         let fullResponseText = '';
                         let llamaLineBuffer = '';
+                        const llamaDecoder = new TextDecoder('utf-8');
 
                         for await (const chunk of finalLlamaResponse.body) {
-                            llamaLineBuffer += chunk.toString();
+                            llamaLineBuffer += typeof chunk === 'string' ? chunk : llamaDecoder.decode(chunk, { stream: true });
                             const lines = llamaLineBuffer.split('\n');
                             llamaLineBuffer = lines.pop() || '';
 
@@ -1833,8 +2304,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                         const data = JSON.parse(trimmed.substring(6));
                                         const token = data.choices?.[0]?.delta?.content;
                                         if (token) {
-                                            fullResponseText += token;
-                                            sendSSE({ type: 'token', content: token });
+                                            draftResponseText += token;
                                         }
                                     } catch (e) {}
                                 }
@@ -1847,12 +2317,110 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                     const data = JSON.parse(trimmed.substring(6));
                                     const token = data.choices?.[0]?.delta?.content;
                                     if (token) {
-                                        fullResponseText += token;
-                                        sendSSE({ type: 'token', content: token });
+                                        draftResponseText += token;
                                     }
                                 } catch (e) {}
                             }
                         }
+
+                        if (!draftResponseText || !draftResponseText.trim()) {
+                            const fallbackMsg = "Désolé, je n'ai pas pu générer de texte pour cette réponse. Peux-tu reformuler ou réessayer ?";
+                            fullResponseText = fallbackMsg;
+                            sendSSE({ type: 'token', content: fallbackMsg });
+                        } else {
+                            if (global.activeQueryAbort?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+                            if (typeof setQueryStep === "function") {
+                                setQueryStep("Audit épistémique & cohérence (Gemini)...");
+                            }
+                            if (typeof sendSSE === "function") {
+                                sendSSE({
+                                    type: "status_update",
+                                    content: "Vérification épistémique et approfondissement (Gemini)...",
+                                    target_node: "gervais"
+                                });
+                            }
+
+                            const availableSources = [
+                                (alfredPlan && alfredPlan.action_requise === "CLARIFIER")
+                                    ? `[MODE CLARIFICATION ACTIF : ne supprime jamais les questions portant sur les éléments manquants (${Array.isArray(alfredPlan.variables_manquantes) && alfredPlan.variables_manquantes.length ? alfredPlan.variables_manquantes.join(", ") : "précisions nécessaires"}) ni l'explication de leur utilité (horaires, adresse, contacts, etc.).]`
+                                    : "",
+                                _confirmedReminderInfo
+                                    ? `[RAPPEL CONFIRMÉ — AFFICHAGE OBLIGATOIRE : indique explicitement la date, le jour et l'heure exacts du rappel programmé : "${_confirmedReminderInfo.whenFr}" (tâche : "${_confirmedReminderInfo.summary}"${_confirmedReminderInfo.usedDefaultDelay ? " — délai par défaut de 24 h, invite l'utilisateur à ajuster si besoin" : ""}). Ne remplace jamais cette date par une formule vague comme "bien programmé".]`
+                                    : "",
+                                typeof _interestActionNote !== "undefined" ? _interestActionNote : "",
+                                typeof finalContext !== "undefined" ? finalContext : "",
+                                typeof localContext !== "undefined" ? localContext : "",
+                                typeof rawWebContext !== "undefined" ? rawWebContext : ""
+                            ].filter(Boolean).join("\n\n");
+
+                            const auditResult = await auditEpistemicWithGemini({
+                                userPrompt: originalPrompt,
+                                alfredDraft: draftResponseText,
+                                alfredPlan,
+                                retrievedContext: availableSources
+                            });
+
+                            fullResponseText = (auditResult && auditResult.finalText) ? auditResult.finalText : draftResponseText;
+                            _epistemicAuditVerified = Boolean(auditResult && typeof auditResult.auditedBy === "string" && auditResult.auditedBy.startsWith("gemini"));
+                            if (_confirmedReminderInfo && _confirmedReminderInfo.triggerAt) {
+                                const _dtParts = {};
+                                new Intl.DateTimeFormat("fr-CA", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", hour12: false })
+                                    .formatToParts(new Date(_confirmedReminderInfo.triggerAt))
+                                    .forEach(p => { if (p.type !== "literal") _dtParts[p.type] = p.value; });
+                                const _normOut = String(fullResponseText || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                                const _mNorm = String(_dtParts.month || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                                const _dNum = String(_dtParts.day || "");
+                                const _hh = String(Number(_dtParts.hour || 0) % 24);
+                                const _mm = String(_dtParts.minute || "00").padStart(2, "0");
+                                const _hasDate = Boolean(_dNum && _mNorm) && new RegExp(`\\b${_dNum}(?:er)?\\s+${_mNorm}\\b`).test(_normOut);
+                                const _hasTime = _mm === "00"
+                                    ? new RegExp(`\\b0?${_hh}\\s*(?:h|:)(?:\\s*00\\b|(?!\\s*\\d))`).test(_normOut)
+                                    : new RegExp(`\\b0?${_hh}\\s*(?:h|:)\\s*${_mm}\\b`).test(_normOut);
+                                if (!(_hasDate && _hasTime)) {
+                                    const _remLine = `Rappel programmé : **${_confirmedReminderInfo.whenFr}**${_confirmedReminderInfo.usedDefaultDelay ? " *(délai par défaut de 24 h — dis-moi si tu veux ajuster le jour ou l'heure)*" : ""}.`;
+                                    const _srcSplit = fullResponseText.search(/\n\n(?:#{1,4}\s*|\*\*)?(?:Sources|Pages web consultées)(?:\*\*)?\s*:?\s*(?:\n|$)/i);
+                                    fullResponseText = _srcSplit !== -1
+                                        ? `${fullResponseText.slice(0, _srcSplit).trimEnd()}\n\n${_remLine}\n\n${fullResponseText.slice(_srcSplit + 2)}`
+                                        : `${fullResponseText.trimEnd()}\n\n${_remLine}`;
+                                }
+                            }
+                            if (_webSourceEntries.length > 0 && (typeof webSearchFailed === "undefined" || !webSearchFailed)) {
+                                const _hasCitedSourceUrl = _webSourceEntries.some(e => fullResponseText.includes(e.url.replace(/\/+$/, "")));
+                                if (!_hasCitedSourceUrl) {
+                                    const _srcLines = _webSourceEntries.map(e => `- [${e.id}] ${e.url}`).join("\n");
+                                    fullResponseText = `${fullResponseText.trimEnd()}\n\nPages web consultées :\n${_srcLines}`;
+                                }
+                            }
+
+                            if (typeof sendDebug === "function") {
+                                sendDebug("3. Audit Épistémique & Curiosité", {
+                                    auditeur: auditResult.auditedBy,
+                                    diagnostic: auditResult.auditNote,
+                                    curiosity_seed: auditResult.curiositySeed
+                                });
+                            }
+
+                            if (auditResult && auditResult.curiositySeed && auditResult.curiositySeed.question) {
+                                try {
+                                    curiosity.recordCuriosityLeads(
+                                        auditResult.curiositySeed.domain,
+                                        originalPrompt,
+                                        [auditResult.curiositySeed.question],
+                                        auditResult.curiositySeed.masteryScore,
+                                        auditResult.auditNote ? `[Audit épistémique] ${auditResult.auditNote}` : null
+                                    );
+                                } catch (curErr) {
+                                    console.error("[CURIOSITY-SEED] Erreur d'enregistrement :", curErr.message);
+                                }
+                            }
+
+                            // Émission fluide par blocs vers le client SSE après validation complète
+                            const chunkSize = 48;
+                            for (let i = 0; i < fullResponseText.length; i += chunkSize) {
+                                sendSSE({ type: 'token', content: fullResponseText.slice(i, i + chunkSize) });
+                            }
+                        }
+
 
                         if (!isGuest) {
                             const assistantMessageRecord = { conversation_id, timestamp: new Date().toISOString(), user_email: userEmail, role: 'model', content: fullResponseText };
@@ -1860,18 +2428,18 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                             fs.appendFileSync(CHAT_HISTORY_PATH, parser.parse([assistantMessageRecord]) + '\n');
                         }
             
-                        if (finalContext && fullResponseText.length > 250) {
+                        const _auditOkForArchive = (_webSourceEntries.length === 0) || _epistemicAuditVerified;
+                        const _webOkForArchive = (typeof webSearchFailed === "undefined" || !webSearchFailed) && _auditOkForArchive;
+                        if (finalContext && !_auditOkForArchive && (typeof webSearchFailed === "undefined" || !webSearchFailed) && fullResponseText.length > 250) {
+                            console.log("🛑 [Apprentissage] Archivage bloqué : audit Gemini non confirmé sur une synthèse web.");
+                        }
+                        if (finalContext && _webOkForArchive && fullResponseText.length > 250) {
                             console.log("[Apprentissage] Synthèse à forte valeur détectée. Lancement de la mémorisation...");
                             saveSynthesisToKnowledgeBase(originalPrompt, fullResponseText).catch(err => {
                                 console.error("⚠️ [Apprentissage] Erreur ignorée :", err.message);
                             });
                         }
             
-                        if (!fullResponseText || !fullResponseText.trim()) {
-                            const fallbackMsg = "Désolé, je n'ai pas pu générer de texte pour cette réponse. Peux-tu reformuler ou réessayer ?";
-                            fullResponseText = fallbackMsg;
-                            sendSSE({ type: 'token', content: fallbackMsg });
-                        }
                         clearInterval(keepAliveInterval);
             setConvoQueryStatus(conversation_id, { running: false, step: null });
                         sendSSE({ type: 'done' });
@@ -1888,10 +2456,11 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                             case 'Contacts': result = await processRepertoireSearch(prompt, language); break;
                             case 'code-analysis': {
                                 const finalPrompt = `Analyse le code suivant: ${prompt}`;
-                                const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
+                                const coderModel = resolveStageModel("coding", ACTIVE_MODEL, finalPrompt);
+                                const response = await fetchChatWithModelFallback(`${LLAMA_SERVER_URL}/v1/chat/completions`, "coding", ACTIVE_MODEL, finalPrompt, {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ model: ACTIVE_MODEL, messages: [{ role: 'user', content: finalPrompt }], stream: false })
+                                    body: JSON.stringify({ model: coderModel, messages: [{ role: 'user', content: finalPrompt }], stream: false })
                                 });
                                 const data = await response.json();
                                 result = data.choices[0].message.content || "Erreur lors de l'analyse du code.";
@@ -1966,13 +2535,13 @@ app.post('/api/execute-search', async (req, res) => {
         const finalPrompt = `La question originale de l'utilisateur était : "${original_prompt}". J'ai effectué une recherche internet pour "${search_query}" et obtenu les résultats : --- ${searchResults} ---. Utilise ces infos pour répondre.`;
         
         const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
-        const OLLAMA_MODEL = "gemma:2b"; 
+        const OLLAMA_MODEL = ACTIVE_MODEL; 
         
         const response = await fetch(`${OLLAMA_URL}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: global.activeQueryAbort ? global.activeQueryAbort.signal : undefined,
-                body: JSON.stringify({ model: OLLAMA_MODEL, messages: [{ role: 'user', content: finalPrompt }], stream: false })
+                body: JSON.stringify({ model: OLLAMA_MODEL, messages: [{ role: 'user', content: finalPrompt }], stream: false, keep_alive: process.env.OLLAMA_KEEP_ALIVE || "30m" })
         });
         const data = await response.json();
         const finalResponse = data.message.content || "Erreur lors de la finalisation de la recherche.";
@@ -2101,27 +2670,156 @@ app.post('/api/add-navigation-link', (req, res) => {
     }
 });
 
-async function warmUpOllama() {
-    console.log("🔥 Préchauffage du modèle en VRAM...");
+
+let _epistemicMemory = null;
+function getEpistemicMemory() {
+    if (process.env.USE_EPISTEMIC_MEMORY !== "1") return null;
+    if (!_epistemicMemory) {
+        try {
+            const { EpistemicMemory } = require("./core/epistemic-memory");
+            _epistemicMemory = new EpistemicMemory({
+                ollamaUrl: LLAMA_SERVER_URL,
+                embedModel: process.env.EMBED_MODEL || "bge-m3:latest",
+                keepAlive: process.env.OLLAMA_KEEP_ALIVE || "30m"
+            });
+            console.log(`🧠 Mémoire épistémique SQLite prête (${_epistemicMemory.dbPath}).`);
+        } catch (err) {
+            console.warn("⚠️ Impossible d'initialiser epistemic-memory :", err.message);
+            return null;
+        }
+    }
+    return _epistemicMemory;
+}
+
+async function recallEpistemicSafe(query) {
+    const mem = getEpistemicMemory();
+    if (!mem || !query || !String(query).trim()) return { items: [], block: "" };
     try {
-        // Envoi d'une micro-requête au format OpenAI pour réveiller llama-vulkan
-        const response = await fetch(`${LLAMA_SERVER_URL}/v1/chat/completions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+        const items = await mem.recall({
+            query: String(query),
+            limit: 4,
+            minSimilarity: 0.42,
+            minEffectiveScore: 0.15,
+            includeDisputed: true
+        });
+        return { items, block: mem.formatForPrompt(items) };
+    } catch (err) {
+        console.warn("⚠️ Erreur recall épistémique :", err.message);
+        return { items: [], block: "" };
+    }
+}
+
+function rememberEpistemicBatchSafe(facts, userPrompt = "") {
+    const mem = getEpistemicMemory();
+    if (!mem || !Array.isArray(facts) || facts.length === 0) return;
+    const sourceRef = String(userPrompt || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    (async () => {
+        for (const fact of facts) {
+            const clean = String(fact || "").trim();
+            if (!clean) continue;
+            try {
+                const res = await mem.remember({
+                    text: clean,
+                    kind: "user_preference",
+                    sourceType: "user_stated",
+                    sourceRef
+                });
+                console.log(`[EPISTEMIC-MEM] ${res.status} : "${clean.slice(0, 80)}"${res.reason ? ` (${res.reason})` : ""}${res.conflictReason ? ` [conflit=${res.conflictReason}]` : ""}`);
+            } catch (err) {
+                console.warn("[EPISTEMIC-MEM] Erreur mémorisation :", err.message);
+            }
+        }
+    })();
+}
+
+app.get("/api/epistemic-memory", (req, res) => {
+    const mem = getEpistemicMemory();
+    if (!mem) {
+        return res.json({ enabled: false, message: "USE_EPISTEMIC_MEMORY != 1" });
+    }
+    try {
+        const memories = mem.db.prepare(`
+            SELECT id, canonical_text, kind, domain, source_type, source_ref, status,
+                   credibility_score, confirmations, contradictions, use_count,
+                   created_at, updated_at, last_confirmed_at, superseded_by
+            FROM memories
+            ORDER BY id DESC
+            LIMIT 50
+        `).all();
+        const recentEvents = mem.db.prepare(`
+            SELECT id, memory_id, event_type, delta_score, new_score, note, related_memory_id, created_at
+            FROM memory_events
+            ORDER BY id DESC
+            LIMIT 30
+        `).all();
+        res.json({ enabled: true, stats: mem.getStats(), memories, recentEvents });
+    } catch (err) {
+        res.status(500).json({ enabled: true, error: err.message });
+    }
+});
+
+async function warmUpOllama() {
+    const baseUrl = String(LLAMA_SERVER_URL || "").replace(/\/+$/, "");
+    const keepAlive = process.env.OLLAMA_KEEP_ALIVE || "30m";
+    console.log(`🔥 Préchauffage de ${ACTIVE_MODEL} sur ${baseUrl} (keep_alive=${keepAlive})...`);
+    try {
+        const response = await fetch(`${baseUrl}/api/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                model: ACTIVE_MODEL, 
-                messages: [{ role: "user", content: "wake up" }],
-                max_tokens: 1 // On limite la réponse à 1 token pour que ce soit instantané
-            })
+                model: ACTIVE_MODEL,
+                messages: [{ role: "user", content: "OK" }],
+                stream: false,
+                keep_alive: keepAlive,
+                options: { num_predict: 1, temperature: 0 }
+            }),
+            signal: AbortSignal.timeout(45000)
         });
 
-        if (response.ok) {
-            console.log("✅ Modèle verrouillé dans la RX 580 !");
-        } else {
+        if (!response.ok) {
             console.log(`⚠️ Échec du préchauffage. Code HTTP: ${response.status}`);
+            return { ok: false, status: "http_error", code: response.status };
         }
+
+        const psRes = await fetch(`${baseUrl}/api/ps`, {
+            signal: AbortSignal.timeout(5000)
+        });
+        if (!psRes.ok) {
+            console.log(`⚠️ Modèle chargé, mais impossible de vérifier la VRAM (/api/ps HTTP ${psRes.status}).`);
+            return { ok: true, status: "unverified_vram", model: ACTIVE_MODEL };
+        }
+
+        const psData = await psRes.json();
+        const models = Array.isArray(psData?.models) ? psData.models : [];
+        const normalizedTarget = ACTIVE_MODEL.includes(":") ? ACTIVE_MODEL : `${ACTIVE_MODEL}:latest`;
+        const entry = models.find((m) => {
+            const name = String(m?.name || m?.model || "");
+            return name === ACTIVE_MODEL || name === normalizedTarget;
+        });
+
+        if (!entry) {
+            console.log(`⚠️ ${ACTIVE_MODEL} absent de /api/ps après préchauffage.`);
+            return { ok: false, status: "not_listed", model: ACTIVE_MODEL };
+        }
+
+        const ramMb = Math.round((Number(entry.size) || 0) / 1e6);
+        const vramMb = Math.round((Number(entry.size_vram) || 0) / 1e6);
+        const gpuPct = ramMb > 0 ? Math.round((vramMb / ramMb) * 100) : 0;
+
+        if (vramMb === 0) {
+            console.log(`🚨 ALERTE CPU : ${ACTIVE_MODEL} tourne sans GPU (0 Mo VRAM / ${ramMb} Mo RAM) ! Vérifie ollama-vulkan.`);
+            return { ok: false, status: "cpu_only", model: ACTIVE_MODEL, ramMb, vramMb, gpuPct };
+        }
+        if (gpuPct < 95) {
+            console.log(`⚠️ ${ACTIVE_MODEL} partiellement en VRAM : ${vramMb}/${ramMb} Mo (${gpuPct}% GPU).`);
+            return { ok: true, status: "partial_vram", model: ACTIVE_MODEL, ramMb, vramMb, gpuPct };
+        }
+
+        console.log(`✅ ${ACTIVE_MODEL} verrouillé en VRAM (${vramMb}/${ramMb} Mo, ${gpuPct}% GPU, keep_alive=${keepAlive}).`);
+        return { ok: true, status: "vram_locked", model: ACTIVE_MODEL, ramMb, vramMb, gpuPct };
     } catch (e) {
         console.log("⚠️ Impossible de contacter le serveur local :", e.message);
+        return { ok: false, status: "error", error: e.message };
     }
 }
 
@@ -2162,19 +2860,34 @@ const curiosity = new CuriosityEngine({
 });
 const interest = new InterestEngine();
 interest.on("interest:triggered", (item) => {
-    if (typeof isAiPaused === "function" && isAiPaused()) return;
+    // Un rappel explicitement confirmé part même si l'IA est en pause
     console.log("[INTEREST TRIGGER]", item.id, item.followUpQuestion);
     (async () => {
-        try {
-            const ntfyUrl = process.env.NTFY_URL || (process.env.NTFY_TOPIC ? `https://ntfy.sh/${process.env.NTFY_TOPIC}` : "");
-            if (ntfyUrl && typeof fetch === "function") {
-                await fetch(ntfyUrl, {
-                    method: "POST",
-                    headers: { "Title": "Alfred — Relance Interest" },
-                    body: item.followUpQuestion || item.summary || "Déclencheur Interest"
-                });
+        const ntfyUrl = (process.env.NTFY_URL || (process.env.NTFY_TOPIC ? `https://ntfy.sh/${process.env.NTFY_TOPIC}` : "")).trim();
+        if (!ntfyUrl) {
+            console.warn(`[INTEREST NTFY] Sortie non configurée (NTFY_URL/NTFY_TOPIC absent) pour ${item.id}`);
+            if (typeof interest.recordOutboundAttempt === "function") {
+                interest.recordOutboundAttempt(item.id, { ok: false, skippedReason: "ntfy_unconfigured" });
             }
-        } catch (_) {}
+            return;
+        }
+        try {
+            const resp = await fetch(ntfyUrl, {
+                method: "POST",
+                signal: AbortSignal.timeout(10000),
+                headers: { "Title": "Alfred - Rappel" },
+                body: item.followUpQuestion || item.summary || "Rappel Alfred"
+            });
+            console.log(`[INTEREST NTFY] ${item.id} -> HTTP ${resp.status} ok=${resp.ok}`);
+            if (typeof interest.recordOutboundAttempt === "function") {
+                interest.recordOutboundAttempt(item.id, { ok: resp.ok, status: resp.status, target: ntfyUrl });
+            }
+        } catch (err) {
+            console.error(`[INTEREST NTFY ERROR] ${item.id} -> ${err.message}`);
+            if (typeof interest.recordOutboundAttempt === "function") {
+                interest.recordOutboundAttempt(item.id, { ok: false, target: ntfyUrl, error: err.message });
+            }
+        }
     })();
     if (typeof appendChatMessage === "function" && item && item.followUpQuestion) {
         try {
@@ -2339,7 +3052,7 @@ app.post("/api/resources-schedule", requireGoogleSession, (req, res) => {
 app.get("/api/interest", (req, res) => {
     try {
         const rawStatus = req.query && req.query.status ? String(req.query.status).toLowerCase() : "all";
-        const allowed = new Set(["all", "pending", "fired"]);
+        const allowed = new Set(["all", "active", "awaiting_info", "pending", "fired", "resolved", "dismissed"]);
         const status = allowed.has(rawStatus) ? rawStatus : "all";
         const snapshot = typeof interest !== "undefined" && interest && typeof interest.getSnapshot === "function"
             ? interest.getSnapshot(status)
