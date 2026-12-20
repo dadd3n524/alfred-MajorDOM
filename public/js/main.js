@@ -1071,19 +1071,27 @@ async function processNextMessageInQueue() {
                             }
                             
                             const debugSlot = assistantMessageElement.querySelector('.debug-accordion-slot');
-                            let debugAccordion = debugSlot.querySelector('.debug-accordion');
-                            if (!debugAccordion) {
+                            if (debugSlot) debugSlot.style.display = 'none';
+                            let debugAccordion = debugSlot ? debugSlot.querySelector('.debug-accordion') : null;
+                            if (!debugAccordion && debugSlot) {
                                 debugAccordion = document.createElement('details');
                                 debugAccordion.className = 'debug-accordion';
-                                debugAccordion.innerHTML = `<summary>🔍 Inspecter le pipeline (Gervais / RAG / Web)</summary><div class="debug-content"></div>`;
+                                debugAccordion.style.display = 'none';
+                                debugAccordion.innerHTML = `<summary>Inspecter le pipeline (Gervais / RAG / Web)</summary><div class="debug-content"></div>`;
                                 debugSlot.appendChild(debugAccordion);
                             }
-                            
-                            const debugContent = debugAccordion.querySelector('.debug-content');
-                            const stepDiv = document.createElement('div');
-                            stepDiv.className = 'debug-step';
-                            stepDiv.innerHTML = `<strong>${data.title}</strong><pre>${escapeHTML(data.content)}</pre>`;
-                            debugContent.appendChild(stepDiv);
+                            const stepTitle = String((data && data.title) || 'pipeline');
+                            const stepText = String((data && data.content) || '');
+                            if (window.AlfredEphemeralLog) {
+                                window.AlfredEphemeralLog.record({ stage: 'pipeline', summary: stepTitle, detail: stepText });
+                            }
+                            const debugContent = debugAccordion ? debugAccordion.querySelector('.debug-content') : null;
+                            if (debugContent) {
+                                const stepDiv = document.createElement('div');
+                                stepDiv.className = 'debug-step';
+                                stepDiv.innerHTML = `<strong>${escapeHTML(stepTitle)}</strong><pre>${escapeHTML(stepText)}</pre>`;
+                                debugContent.appendChild(stepDiv);
+                            }
                             const copyBtn = document.createElement("button");
                             copyBtn.type = "button";
                             copyBtn.className = "debug-copy-btn";

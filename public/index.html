@@ -471,6 +471,7 @@
                     <button type="button" class="tab-btn settings-tab-btn" data-tab="resources">Ressources &amp; horaire</button>
                     <button type="button" class="tab-btn settings-tab-btn" data-tab="maintenance">Entretien &amp; mises à jour</button>
   <button type="button" class="tab-btn settings-tab-btn" data-tab="ntfy">Notifications</button>
+  <button type="button" class="tab-btn settings-tab-btn" data-tab="pipelog">Journal live</button>
                 </div>
                 <!-- Contenu des Volets -->
                 <div class="settings-body">
@@ -744,7 +745,19 @@
         <pre id="maint-summary" style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid rgba(128,128,128,0.25);border-radius:6px;white-space:pre-wrap;"></pre>
       </div>
     </div>
-    <div class="unified-tab-panel" data-panel="ntfy" style="display:none;">
+        <div class="unified-tab-panel" data-panel="pipelog" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:8px;max-width:640px;font-size:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span id="ephemeral-log-meta" style="opacity:0.8;">Chargement…</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="ephemeral-log-copy">Copier</button>
+            <button type="button" id="ephemeral-log-clear">Vider</button>
+          </div>
+        </div>
+        <ul id="ephemeral-log-list" style="margin:0;padding-left:16px;"></ul>
+      </div>
+    </div>
+<div class="unified-tab-panel" data-panel="ntfy" style="display:none;">
       <div style="display:flex;flex-direction:column;gap:10px;max-width:560px;font-size:13px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <strong>Notifications mobile (ntfy)</strong>
@@ -886,6 +899,7 @@
 })();
 </script>
 
+<script src="/js/pipeline-ephemeral-log.js?v=20261220a"></script>
 <script src="/js/interest-ui.js?v=20261220d"></script>
 
 <script>

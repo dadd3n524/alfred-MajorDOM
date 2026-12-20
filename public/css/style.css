@@ -1544,3 +1544,5 @@ footer {
 
 /* Éviter le double indicateur quand le dock cognition est actif */
 .alfred-chat-area:has(#cognition-dock.visible) #alfred-typing { display: none !important; }
+
+.debug-accordion-slot, .debug-accordion { display: none !important; }

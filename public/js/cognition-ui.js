@@ -115,7 +115,7 @@ window._lastDockPanelHtml = null;
                 white-space: nowrap;
             }
             .cog-stop-btn:hover { background: #b91c1c; }
-            .cog-status-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 7px; border-radius:999px; font-size:0.66rem; font-weight:700; letter-spacing:0.02em; }
+            .cog-status-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 7px; border-radius:999px; font-size:0.66rem; font-weight:700; letter-spacing:0.02em; 
             .cog-status-badge.active { background:rgba(16,185,129,0.16); color:#34d399; border:1px solid rgba(16,185,129,0.4); }
             .cog-status-badge.waiting { background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(245,158,11,0.4); }
             .cog-status-badge.standby { background:rgba(100,116,139,0.18); color:#94a3b8; border:1px solid rgba(100,116,139,0.35); }
@@ -212,7 +212,7 @@ window._lastDockPanelHtml = null;
         dock.id = "cognition-dock";
         dock.innerHTML = `
             <button type="button" id="cognition-dock-btn">
-                <span id="cognition-dock-label">🧠 Tunnels & Réflexion</span>
+                <span id="cognition-dock-label">Tunnels & Réflexion</span>
                 <span id="cognition-dock-arrow">${panelOpen ? "▴" : "▾"}</span>
             </button>
             <div id="cognition-dock-panel" class="${panelOpen ? "open" : ""}"></div>
@@ -464,7 +464,7 @@ function applyDockVisualState() {
 
         const label = document.getElementById("cognition-dock-label");
         if (label && state) {
-            label.innerHTML = `<span class="dock-led"></span>🧠 ${state.text || "Pipeline"}`;
+            label.innerHTML = `<span class="dock-led" aria-hidden="true"></span>`;
         }
 
         const panel = document.getElementById("cognition-dock-panel");
