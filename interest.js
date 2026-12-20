@@ -713,15 +713,24 @@ class InterestEngine extends EventEmitter {
     return this._readStore().items.filter((i) => i.status === "pending");
   }
 
-  listByStatus(status = "all") {
-    const items = this._readStore().items || [];
+  _filterByOwner(items, ownerEmail = null) {
+    if (!ownerEmail) return items;
+    const normOwner = String(ownerEmail).trim().toLowerCase();
+    return items.filter((i) => {
+      const io = String(i.meta?.ownerEmail || "").trim().toLowerCase();
+      return io === normOwner || (normOwner === "local-admin@localhost" && !io);
+    });
+  }
+
+  listByStatus(status = "all", ownerEmail = null) {
+    const items = this._filterByOwner(this._readStore().items || [], ownerEmail);
     if (!status || status === "all") return items;
     if (status === "active") return items.filter((i) => ACTIVE_STATUSES.has(i.status));
     return items.filter((i) => i.status === status);
   }
 
-  getSnapshot(status = "all") {
-    const items = this._readStore().items || [];
+  getSnapshot(status = "all", ownerEmail = null) {
+    const items = this._filterByOwner(this._readStore().items || [], ownerEmail);
     const awaiting = items.filter((i) => i.status === "awaiting_info");
     const pending = items.filter((i) => i.status === "pending");
     const fired = items.filter((i) => i.status === "fired");
@@ -737,7 +746,7 @@ class InterestEngine extends EventEmitter {
         resolved: resolved.length,
         dismissed: dismissed.length,
       },
-      items: this.listByStatus(status),
+      items: this.listByStatus(status, ownerEmail),
     };
   }
 }

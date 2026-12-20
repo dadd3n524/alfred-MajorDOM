@@ -1,4 +1,9 @@
 const { CognitionEngine } = require("./cognition");
+const { NtfyPrefsStore } = require("./core/ntfy-prefs");
+const ntfyPrefs = new NtfyPrefsStore();
+let QRCode = null;
+try { QRCode = require("qrcode"); } catch (_) {}
+const _ntfyTestCooldown = new Map();
 const { publishResearchToArchive, resetOptionalMemory } = require("./archive-publisher");
 // ========================================
 // 1. IMPORTATIONS ET CONFIGURATION
@@ -1813,6 +1818,7 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                             }
                             _extractCtx = [originalPrompt, ...(Array.isArray(alfredPlan.expansion_requise) ? alfredPlan.expansion_requise : [])].filter(Boolean).join(" ").trim();
                             const _s = alfredPlan.suivi || { operation: "NONE" };
+                            const _ownerMeta = (typeof userEmail === "string" && userEmail.trim()) ? { ownerEmail: userEmail.trim().toLowerCase() } : {};
                             if (typeof interest !== "undefined" && interest && _s && _s.operation && _s.operation !== "NONE") {
                                 try {
                                     if (_s.operation === "CREATE") {
@@ -1821,7 +1827,8 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                             summary: _s.tache || alfredPlan.sujet_principal || originalPrompt,
                                             rawUserText: originalPrompt,
                                             missingFields: alfredPlan.action_requise === "CLARIFIER" ? (alfredPlan.variables_manquantes || []) : [],
-                                            horizonText: _s.horizon_temporel || ""
+                                            horizonText: _s.horizon_temporel || "",
+                                            meta: _ownerMeta
                                         });
                                         if (_d) {
                                             console.log(`[INTEREST DRAFT] ${_d.id} | horizon="${_d.horizonText || ""}" | manquants=${JSON.stringify(_d.missingFields || [])}`);
@@ -1834,7 +1841,8 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                     sessionId: conversation_id,
                                                     summary: _d.summary,
                                                     triggerAt: _resDate.iso,
-                                                    horizonText: _resDate.matchedText || _s.horizon_temporel || ""
+                                                    horizonText: _resDate.matchedText || _s.horizon_temporel || "",
+                                                    meta: _ownerMeta
                                                 });
                                                 if (_c) {
                                                     const _whenFr = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
@@ -1858,7 +1866,8 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                                 summary: _s.tache || originalPrompt,
                                                 rawUserText: originalPrompt,
                                                 missingFields: alfredPlan.action_requise === "CLARIFIER" ? (alfredPlan.variables_manquantes || []) : [],
-                                                horizonText: _s.horizon_temporel || ""
+                                                horizonText: _s.horizon_temporel || "",
+                                                meta: _ownerMeta
                                             });
                                         if (_u) {
                                             console.log(`[INTEREST UPDATE] ${_u.id} | status=${_u.status}`);
@@ -1875,17 +1884,14 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                             sessionId: conversation_id,
                                             summary: _s.tache || "",
                                             triggerAt: _resDate.iso,
-                                            horizonText: _resDate.matchedText || _s.horizon_temporel || ""
+                                            horizonText: _resDate.matchedText || _s.horizon_temporel || "",
+                                            meta: _ownerMeta
                                         });
                                         if (_c) {
                                             const _wConf = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
                                             _confirmedReminderInfo = { id: _c.id, triggerAt: _c.triggerAt, whenFr: _wConf, summary: _c.summary, usedDefaultDelay: Boolean(_c.meta?.usedDefaultDelay) };
-                                            _interestActionNote += `[CONSIGNE RAPPEL : mentionne OBLIGATOIREMENT la date, le jour et l'heure exacts (${_wConf}) dans ta réponse (ne dis pas juste "bien programmé").]\n\n`;
-                                        }
-                                        if (_c) {
-                                            const _whenFr = new Date(_c.triggerAt).toLocaleString("fr-CA", { dateStyle: "full", timeStyle: "short" });
-                                            console.log(`[INTEREST CONFIRMED] ${_c.id} -> ${_c.triggerAt} (default=${Boolean(_c.meta?.usedDefaultDelay)})`);
-                                            _interestActionNote += `[ÉTAT RAPPEL : rappel confirmé et programmé (sortie ntfy prête) pour ${_whenFr} — tâche : "${_c.summary}".${_c.meta?.usedDefaultDelay ? " (Délai par défaut de 24 h : invite l'utilisateur à ajuster le moment si besoin.)" : ""}]\n\n`;
+                                            console.log(`[INTEREST CONFIRMED] ${_c.id} -> ${_c.triggerAt} (horizon="${_c.horizonText || ""}", default=${Boolean(_c.meta?.usedDefaultDelay)})`);
+                                            _interestActionNote += `[ÉTAT RAPPEL : rappel confirmé et programmé (sortie ntfy prête) pour ${_wConf} — tâche : "${_c.summary}". Mentionne OBLIGATOIREMENT cette date et cette heure exactes dans ta réponse (ne dis pas juste "bien programmé").${_c.meta?.usedDefaultDelay ? " (Délai par défaut de 24 h : invite l'utilisateur à ajuster le moment si besoin.)" : ""}]\n\n`;
                                         }
                                     } else if (_s.operation === "DISMISS") {
                                         const _activeList = interest.getActiveForSession(conversation_id, 1);
@@ -2863,11 +2869,22 @@ interest.on("interest:triggered", (item) => {
     // Un rappel explicitement confirmé part même si l'IA est en pause
     console.log("[INTEREST TRIGGER]", item.id, item.followUpQuestion);
     (async () => {
-        const ntfyUrl = (process.env.NTFY_URL || (process.env.NTFY_TOPIC ? `https://ntfy.sh/${process.env.NTFY_TOPIC}` : "")).trim();
+        const ownerEmail = item && item.meta && item.meta.ownerEmail ? String(item.meta.ownerEmail).trim().toLowerCase() : null;
+        let ntfyUrl = "";
+        let skipReason = "ntfy_unconfigured";
+        if (ownerEmail) {
+            const pref = ntfyPrefs.getExisting(ownerEmail);
+            if (pref) {
+                if (pref.enabled === false) skipReason = "ntfy_disabled";
+                else ntfyUrl = pref.httpsUrl;
+            }
+        } else {
+            ntfyUrl = (process.env.NTFY_URL || (process.env.NTFY_TOPIC ? `https://ntfy.sh/${process.env.NTFY_TOPIC}` : "")).trim();
+        }
         if (!ntfyUrl) {
-            console.warn(`[INTEREST NTFY] Sortie non configurée (NTFY_URL/NTFY_TOPIC absent) pour ${item.id}`);
+            console.warn(`[INTEREST NTFY] Sortie ignorée (${skipReason}) pour ${item.id}`);
             if (typeof interest.recordOutboundAttempt === "function") {
-                interest.recordOutboundAttempt(item.id, { ok: false, skippedReason: "ntfy_unconfigured" });
+                interest.recordOutboundAttempt(item.id, { ok: false, skippedReason: skipReason });
             }
             return;
         }
@@ -3049,17 +3066,105 @@ app.post("/api/resources-schedule", requireGoogleSession, (req, res) => {
   }
 });
 
-app.get("/api/interest", (req, res) => {
+function getStrictSessionEmail(req) {
+    const sess = req.alfredSession || (typeof getSessionFromReq === "function" ? getSessionFromReq(req) : null);
+    const email = sess && sess.user && sess.user.email ? String(sess.user.email).trim().toLowerCase() : "";
+    return email || null;
+}
+
+function isSameOriginRequest(req) {
+    const origin = req.get("origin");
+    if (!origin) return true;
     try {
+        const expected = String(req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim().toLowerCase();
+        return Boolean(expected) && new URL(origin).host.toLowerCase() === expected;
+    } catch (_) { return false; }
+}
+
+async function buildNtfyResponse(pref, includeQr = true) {
+    let qrDataUrl = null;
+    if (includeQr && QRCode && pref && pref.httpsUrl) {
+        try {
+            const svg = await QRCode.toString(pref.httpsUrl, { type: "svg", margin: 1, width: 168 });
+            qrDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        } catch (_) {}
+    }
+    return {
+        success: true, enabled: pref.enabled, httpsUrl: pref.httpsUrl,
+        deepLink: pref.deepLink, qrDataUrl, lastTestAt: pref.lastTestAt,
+        lastTestOk: pref.lastTestOk, lastTestStatus: pref.lastTestStatus
+    };
+}
+
+app.get("/api/interest", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+        const ownerEmail = getStrictSessionEmail(req);
+        if (!ownerEmail) return res.status(401).json({ success: false, error: "Authentification requise" });
         const rawStatus = req.query && req.query.status ? String(req.query.status).toLowerCase() : "all";
         const allowed = new Set(["all", "active", "awaiting_info", "pending", "fired", "resolved", "dismissed"]);
         const status = allowed.has(rawStatus) ? rawStatus : "all";
         const snapshot = typeof interest !== "undefined" && interest && typeof interest.getSnapshot === "function"
-            ? interest.getSnapshot(status)
+            ? interest.getSnapshot(status, ownerEmail)
             : { counts: { total: 0, pending: 0, fired: 0 }, items: [] };
         res.json({ success: true, status, ...snapshot });
     } catch (e) {
         res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur lecture Interest" });
+    }
+});
+
+app.get("/api/interest/ntfy", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const ownerEmail = getStrictSessionEmail(req);
+    if (!ownerEmail) return res.status(401).json({ success: false, error: "Authentification requise" });
+    try { return res.json(await buildNtfyResponse(ntfyPrefs.getOrCreate(ownerEmail), true)); }
+    catch (_) { return res.status(500).json({ success: false, error: "Impossible de charger la configuration ntfy" }); }
+});
+
+app.post("/api/interest/ntfy/toggle", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!isSameOriginRequest(req)) return res.status(403).json({ success: false, error: "Origine invalide" });
+    const ownerEmail = getStrictSessionEmail(req);
+    if (!ownerEmail) return res.status(401).json({ success: false, error: "Authentification requise" });
+    try { return res.json(await buildNtfyResponse(ntfyPrefs.setEnabled(ownerEmail, Boolean(req.body && req.body.enabled)), true)); }
+    catch (_) { return res.status(500).json({ success: false, error: "Impossible de modifier l'état ntfy" }); }
+});
+
+app.post("/api/interest/ntfy/rotate", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!isSameOriginRequest(req)) return res.status(403).json({ success: false, error: "Origine invalide" });
+    const ownerEmail = getStrictSessionEmail(req);
+    if (!ownerEmail) return res.status(401).json({ success: false, error: "Authentification requise" });
+    try { return res.json(await buildNtfyResponse(ntfyPrefs.rotate(ownerEmail), true)); }
+    catch (_) { return res.status(500).json({ success: false, error: "Impossible de régénérer le canal ntfy" }); }
+});
+
+app.post("/api/interest/ntfy/test", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!isSameOriginRequest(req)) return res.status(403).json({ success: false, error: "Origine invalide" });
+    const ownerEmail = getStrictSessionEmail(req);
+    if (!ownerEmail) return res.status(401).json({ success: false, error: "Authentification requise" });
+    const now = Date.now();
+    if (now - (_ntfyTestCooldown.get(ownerEmail) || 0) < 5000) {
+        return res.status(429).json({ success: false, error: "Attends quelques secondes avant un nouvel essai." });
+    }
+    _ntfyTestCooldown.set(ownerEmail, now);
+    try {
+        const pref = ntfyPrefs.getOrCreate(ownerEmail);
+        const resp = await fetch(pref.httpsUrl, {
+            method: "POST", signal: AbortSignal.timeout(10000),
+            headers: { "Title": "Alfred - Test" },
+            body: "Test depuis l'interface web Alfred : tes rappels mobiles sont bien branchés."
+        });
+        const updated = ntfyPrefs.recordTestResult(ownerEmail, { ok: resp.ok, status: resp.status });
+        return res.status(resp.ok ? 200 : 502).json({
+            success: resp.ok, httpStatus: resp.status,
+            lastTestAt: updated ? updated.lastTestAt : new Date().toISOString(),
+            error: resp.ok ? null : `Réponse HTTP ${resp.status} de ntfy`
+        });
+    } catch (e) {
+        ntfyPrefs.recordTestResult(ownerEmail, { ok: false, status: null });
+        return res.status(502).json({ success: false, error: e && e.message ? e.message : "Échec de l'envoi ntfy" });
     }
 });
 

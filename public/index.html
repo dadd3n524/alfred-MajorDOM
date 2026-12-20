@@ -470,6 +470,7 @@
                     <button type="button" class="tab-btn settings-tab-btn" data-tab="prompts">System prompts</button>
                     <button type="button" class="tab-btn settings-tab-btn" data-tab="resources">Ressources &amp; horaire</button>
                     <button type="button" class="tab-btn settings-tab-btn" data-tab="maintenance">Entretien &amp; mises à jour</button>
+  <button type="button" class="tab-btn settings-tab-btn" data-tab="ntfy">Notifications</button>
                 </div>
                 <!-- Contenu des Volets -->
                 <div class="settings-body">
@@ -743,6 +744,47 @@
         <pre id="maint-summary" style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid rgba(128,128,128,0.25);border-radius:6px;white-space:pre-wrap;"></pre>
       </div>
     </div>
+    <div class="unified-tab-panel" data-panel="ntfy" style="display:none;">
+      <div style="display:flex;flex-direction:column;gap:10px;max-width:560px;font-size:13px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong>Notifications mobile (ntfy)</strong>
+          <span id="ntfy-state-badge" style="font-size:12px;opacity:0.8;">Chargement…</span>
+        </div>
+        <div style="font-size:12px;opacity:0.8;line-height:1.4;">
+          Installe l’app <strong>ntfy</strong>, puis touche <strong>Ouvrir dans ntfy</strong> ou colle le code ci-dessous dans <strong>+ → Nom du sujet</strong> (serveur <code>ntfy.sh</code>).
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input id="ntfy-topic-input" type="password" readonly value="" aria-label="Code ntfy" style="flex:1;min-width:150px;padding:6px 8px;border:1px solid rgba(128,128,128,0.4);border-radius:6px;background:rgba(0,0,0,0.2);color:inherit;font-family:monospace;font-size:12px;" />
+          <button type="button" id="ntfy-reveal-btn">Afficher</button>
+          <button type="button" id="ntfy-copy-code-btn">Copier le code</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <a id="ntfy-open-link" href="#" style="display:inline-block;padding:6px 10px;border:1px solid rgba(46,204,113,0.6);border-radius:6px;background:rgba(46,204,113,0.18);color:inherit;text-decoration:none;font-weight:600;font-size:12px;">Ouvrir dans ntfy</a>
+          <button type="button" id="ntfy-copy-url-btn">Copier l’URL</button>
+          <button type="button" id="ntfy-qr-btn">QR code</button>
+        </div>
+        <div id="ntfy-qr-wrap" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;">
+          <img id="ntfy-qr-img" alt="QR code ntfy" style="width:156px;height:156px;background:#fff;padding:6px;border-radius:6px;" />
+          <span style="font-size:12px;opacity:0.75;max-width:210px;">Scanne ce code depuis un autre téléphone ou l’app ntfy.</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button type="button" id="ntfy-test-btn">Envoyer un test</button>
+          <button type="button" id="ntfy-toggle-btn">Désactiver</button>
+          <button type="button" id="ntfy-rotate-btn">Régénérer le code</button>
+        </div>
+        <div id="ntfy-status-msg" style="font-size:12px;opacity:0.85;min-height:16px;"></div>
+        <details id="interest-settings-details" style="margin-top:4px;padding-top:8px;border-top:1px solid rgba(128,128,128,0.25);">
+          <summary style="cursor:pointer;font-size:12px;font-weight:600;user-select:none;">Fils &amp; rappels enregistrés</summary>
+          <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="interest-tab-pending">En attente</button>
+            <button type="button" id="interest-tab-fired">Déclenchés</button>
+            <button type="button" id="interest-refresh">Actualiser</button>
+          </div>
+          <div id="interest-counts" style="margin-top:6px;opacity:0.75;font-size:12px;">Chargement…</div>
+          <ul id="interest-list" style="margin:6px 0 0 0;padding-left:18px;font-size:12px;"></ul>
+        </details>
+      </div>
+    </div>
   </div>
 </div>
     
@@ -844,20 +886,7 @@
 })();
 </script>
 
-<section id="alfred-interest-panel" style="margin:12px;padding:12px;border:1px solid rgba(128,128,128,0.25);border-radius:8px;font-size:13px;">
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-    <strong>Interest — Fils &amp; relances</strong>
-    <div style="display:flex;gap:6px;">
-      <button type="button" id="interest-tab-pending">En attente</button>
-      <button type="button" id="interest-tab-fired">Déclenchés</button>
-      <button type="button" id="interest-refresh">Actualiser</button>
-    </div>
-  </div>
-  <div id="interest-counts" style="margin-top:6px;opacity:0.75;font-size:12px;">Chargement...</div>
-  <ul id="interest-list" style="margin:8px 0 0 0;padding-left:18px;"></ul>
-</section>
-
-<script src="/js/interest-ui.js?v=20261220b"></script>
+<script src="/js/interest-ui.js?v=20261220d"></script>
 
 <script>
 (function() {
