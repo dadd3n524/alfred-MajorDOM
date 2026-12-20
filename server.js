@@ -2880,12 +2880,12 @@ interest.on("interest:triggered", (item) => {
             });
             console.log(`[INTEREST NTFY] ${item.id} -> HTTP ${resp.status} ok=${resp.ok}`);
             if (typeof interest.recordOutboundAttempt === "function") {
-                interest.recordOutboundAttempt(item.id, { ok: resp.ok, status: resp.status, target: ntfyUrl });
+                interest.recordOutboundAttempt(item.id, { ok: resp.ok, status: resp.status, target: (() => { try { return `${new URL(ntfyUrl).origin}/<masqué>`; } catch { return "<configuré>"; } })() });
             }
         } catch (err) {
             console.error(`[INTEREST NTFY ERROR] ${item.id} -> ${err.message}`);
             if (typeof interest.recordOutboundAttempt === "function") {
-                interest.recordOutboundAttempt(item.id, { ok: false, target: ntfyUrl, error: err.message });
+                interest.recordOutboundAttempt(item.id, { ok: false, target: (() => { try { return `${new URL(ntfyUrl).origin}/<masqué>`; } catch { return "<configuré>"; } })(), error: err.message });
             }
         }
     })();
