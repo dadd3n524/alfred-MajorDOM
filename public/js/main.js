@@ -89,7 +89,7 @@ const alfred_TRANSLATIONS = {
 };
 
 
-const activerEcranConnexion = true;
+const activerEcranConnexion = false;
 
 // Variables globales
 let alfredLanguage = 'fr';
@@ -1086,8 +1086,9 @@ async function processNextMessageInQueue() {
                                 window.AlfredEphemeralLog.record({ stage: 'pipeline', summary: stepTitle, detail: stepText });
                             }
                             const debugContent = debugAccordion ? debugAccordion.querySelector('.debug-content') : null;
+                            let stepDiv = null;
                             if (debugContent) {
-                                const stepDiv = document.createElement('div');
+                                stepDiv = document.createElement('div');
                                 stepDiv.className = 'debug-step';
                                 stepDiv.innerHTML = `<strong>${escapeHTML(stepTitle)}</strong><pre>${escapeHTML(stepText)}</pre>`;
                                 debugContent.appendChild(stepDiv);
@@ -1118,7 +1119,7 @@ async function processNextMessageInQueue() {
                                     setTimeout(() => { copyBtn.textContent = "Copier"; }, 1500);
                                 }
                             });
-                            stepDiv.appendChild(copyBtn);
+                            if (stepDiv) stepDiv.appendChild(copyBtn);
                         }
                         else if (data.type === 'token' && data.content) {
                             syncDockTargetFromStream(data.target_node || data.node || "rx580");

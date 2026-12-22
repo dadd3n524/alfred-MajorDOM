@@ -1,12 +1,16 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
+    <script src="/js/auth-gate.js?v=20261222d"></script>
     <meta charset="utf-8">
     <title>alfred - MajorDOM</title>
     <meta http-equiv="Permissions-Policy" content="ambient-light-sensor=(), speaker=(), vibrate=(), vr=()">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="/favicon.png" type="image/png">    
     <link rel="stylesheet" href="/css/style.css">
+    <link rel="stylesheet" href="/css/sandbox-ui.css?v=20261221e">
+    <link rel="stylesheet" href="/css/settings-v2.css?v=20261222c">
+    <link rel="stylesheet" href="/css/auth-ui.css?v=20261222c">
 
 <style id="actualites-dedie-style">
   #actualites-dedie-container {
@@ -802,16 +806,6 @@
 </div>
     
     </div>
-    <div class="unified-tab-panel" data-panel="maintenance" style="display:none;">
-      <div style="display:flex;flex-direction:column;gap:8px;max-width:560px;">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button type="button" id="maint-refresh-btn">Vérifier l'état</button>
-          <button type="button" id="maint-prune-btn">Purger sauvegardes data</button>
-          <span id="maint-status-msg" style="font-size:12px;opacity:0.85;"></span>
-        </div>
-        <pre id="maint-summary" style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid rgba(128,128,128,0.25);border-radius:6px;white-space:pre-wrap;"></pre>
-      </div>
-    </div>
   </div>
                     <!-- VOLET 1 : APPARENCE & THÈME -->
                     <div id="tab-theme" class="tab-content active">
@@ -871,8 +865,8 @@
         </div>
     </div>
 
-    <script src="/js/main.js?v=1796302090"></script>
-    <script src="js/cognition-ui.js?v=1796302090"></script>
+    <script src="/js/main.js?v=20261222c"></script>
+    <script src="js/cognition-ui.js?v=20261222b"></script>
 
 <script>
 (async function syncAlfredAccountServerStatus() {
@@ -901,6 +895,11 @@
 
 <script src="/js/pipeline-ephemeral-log.js?v=20261220a"></script>
 <script src="/js/interest-ui.js?v=20261220d"></script>
+<script src="/js/sandbox-ui.js?v=20261222c"></script>
+<script src="/js/sandbox-chat-hooks.js?v=20261221e"></script>
+<script src="/js/settings-v2.js?v=20261222c"></script>
+<script src="/js/public-auth-ui.js?v=20261222c"></script>
+<script src="/js/pool-ui.js?v=20261222b"></script>
 
 <script>
 (function() {

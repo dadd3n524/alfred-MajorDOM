@@ -1,5 +1,10 @@
 const { CognitionEngine } = require("./cognition");
 const { NtfyPrefsStore } = require("./core/ntfy-prefs");
+const sandboxClient = require("./core/sandbox-client");
+const nodePrefs = require("./core/node-prefs");
+const localAuth = require("./core/local-auth");
+const nodePool = require("./core/node-pool");
+const nodeQueue = require("./core/node-queue");
 const ntfyPrefs = new NtfyPrefsStore();
 let QRCode = null;
 try { QRCode = require("qrcode"); } catch (_) {}
@@ -33,91 +38,304 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 // === ALFRED SITE ACCESS GUARD ===
+const ADMIN_EMAILS_LIST = String(process.env.ADMIN_GOOGLE_EMAILS || "dadd3n@gmail.com")
+  .split(",")
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+
+function isAdminSession(sess) {
+  if (!sess) return false;
+  if (sess.localAdmin === true) return true;
+  if (sess.role === "admin" || (sess.user && sess.user.role === "admin")) return true;
+  const email = String((sess.user && sess.user.email) || sess.email || "").trim().toLowerCase();
+  return Boolean(email && ADMIN_EMAILS_LIST.includes(email));
+}
+
+function isValidLocalAdminRequest(req) {
+  const configuredKey = String(process.env.LOCAL_ADMIN_KEY || "").trim();
+  if (!configuredKey) return false;
+  const rawIp = String(req.ip || (req.socket && req.socket.remoteAddress) || "").replace(/^::ffff:/, "");
+  if (rawIp !== "127.0.0.1" && rawIp !== "::1") return false;
+  const provided = String(req.headers["x-local-admin-key"] || "").trim();
+  if (!provided) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(configuredKey, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function hasOwnAiServer(sess) {
+  if (!sess || !sess.user || typeof loadPairings !== "function") return false;
+  const pairings = loadPairings();
+  const users = pairings && pairings.users ? pairings.users : {};
+  const rec = (sess.user.googleSub && users[sess.user.googleSub]) || null;
+  const urlStr = rec && rec.aiServer && rec.aiServer.enabled ? rec.aiServer.tunnelUrl : "";
+  if (!urlStr) return false;
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return host !== "alfred-majordom.site" && host !== "www.alfred-majordom.site";
+  } catch (_) {
+    return false;
+  }
+}
+
 const PUBLIC_AUTH_PATHS = new Set([
   "/api/auth/google",
   "/api/auth/google/callback",
   "/api/auth/logout",
   "/api/session/status",
   "/api/session/set-sid",
+  "/api/session/logout",
   "/api/curiosity/common-contributions",
-  "/api/curiosity/state"
+  "/api/curiosity/state",
+  "/api/auth/local/login",
+  "/api/auth/local/register",
+  "/api/auth/local/verify",
+  "/api/auth/local/forgot",
+  "/api/auth/local/reset"
+]);
+
+const PUBLIC_GET_API_PATHS = new Set([
+  "/api/news",
+  "/api/initial-data",
+  "/api/article"
 ]);
 
 const ACCOUNT_SELF_SERVICE_PATHS = new Set([
-  "/account",
-  "/link",
   "/api/me",
   "/api/me/profile",
   "/api/me/ai-server",
   "/api/me/devices/touch",
-  "/api/me/memory/reset",
-  "/api/me/secondary-memory/reset"
+  "/api/me/secondary-memory/reset",
+  "/api/me/node-prefs",
+  "/api/me/link-token",
+  "/api/session/pair-tunnel",
+  "/api/interest",
+  "/api/interest/ntfy",
+  "/api/interest/ntfy/toggle",
+  "/api/interest/ntfy/rotate",
+  "/api/interest/ntfy/test",
+  "/api/conversations",
+  "/api/me/local-password",
+  "/api/me/agent-token",
+  "/api/pool/status"
 ]);
 
-function isApprovedForSite(sess) {
-  if (!sess || !sess.user || typeof loadPairings !== "function") return false;
-  const pairings = loadPairings();
-  const users = pairings && pairings.users ? pairings.users : {};
-  const record =
-    (sess.user.googleSub && users[sess.user.googleSub]) ||
-    (sess.user.email && users[sess.user.email]) ||
-    (sess.user.id && users[sess.user.id]) ||
-    (sess.user.sub && users[sess.user.sub]) ||
-    null;
-  return Boolean(record && record.tunnelUrl);
-}
-
 app.use((req, res, next) => {
-  if (PUBLIC_AUTH_PATHS.has(req.path)) {
-    return next();
-  }
-
-
-function isValidLocalAdminRequest(req) {
-  const configuredKey = String(process.env.LOCAL_ADMIN_KEY || "").trim();
-  if (!configuredKey) return false;
-  const rawIp = String(req.ip || req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
-  const isLoopback = rawIp === "127.0.0.1" || rawIp === "::1";
-  if (!isLoopback) return false;
-  const provided = String(req.headers["x-local-admin-key"] || "").trim();
-  if (!provided) return false;
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(configuredKey, "utf8");
-  return a.length === b.length && require("crypto").timingSafeEqual(a, b);
-}
-
-  if (req.method === "GET" && req.path === "/api/news") return next();
-  const sess = typeof getSessionFromReq === "function" ? getSessionFromReq(req) : null;
-  const isApi = req.path.startsWith("/api/") || req.xhr || (req.headers.accept || "").includes("application/json");
-
+  let sess = typeof getSessionFromReq === "function" ? getSessionFromReq(req) : null;
   if (!sess && isValidLocalAdminRequest(req)) {
-    req.alfredSession = { localAdmin: true, user: { id: "local-admin", email: "local-admin@localhost" } };
-    return next();
+    sess = { localAdmin: true, user: { id: "local-admin", email: "local-admin@localhost", role: "admin" } };
   }
+  const isAdmin = isAdminSession(sess);
+  req.alfredSession = sess || null;
+  req.alfredIsAdmin = isAdmin;
 
-  if (req.method === "POST" && req.path === "/api/link/claim") {
-    return next();
-  }
+  const p = req.path || "/";
 
-  if (!sess) {
-    if (isApi) {
-      return res.status(401).json({ success: false, error: "Authentification Google requise." });
+  // Bloquer fichiers cachés, .bak et generated_files pour les non-admins
+  if (!isAdmin) {
+    if (p === "/generated_files" || p.startsWith("/generated_files/")) {
+      return res.status(403).send("Accès réservé à l'administrateur.");
     }
-    return res.redirect("/api/auth/google");
+    if (/\.bak([.\-_]|$)/i.test(p)) {
+      return res.status(404).send("Introuvable.");
+    }
+    if (/\/\./.test(p) && !p.startsWith("/.well-known/")) {
+      return res.status(404).send("Introuvable.");
+    }
   }
 
-  req.alfredSession = sess;
-
-  if (ACCOUNT_SELF_SERVICE_PATHS.has(req.path)) {
+  // Pages publiques, assets statiques et proxy /s (vérifié dans son handler)
+  if (!p.startsWith("/api/")) {
     return next();
   }
 
+  // Routes API publiques
+  if (PUBLIC_AUTH_PATHS.has(p)) return next();
+  if (req.method === "POST" && p === "/api/link/claim") return next();
+  if (p === "/api/agent/heartbeat" || p === "/api/agent/config" || p === "/api/agent/poll" || p === "/api/agent/result") return next();
+  if ((req.method === "GET" || req.method === "HEAD") && PUBLIC_GET_API_PATHS.has(p)) return next();
+  if (req.method === "GET" && p === "/api/app-settings" && !isAdmin) {
+    return res.json({ success: true, settings: {} });
+  }
 
-  next();
+  // Tout le reste sous /api/* requiert une session valide
+  if (!sess) {
+    return res.status(401).json({ success: false, error: "Authentification Google requise." });
+  }
+
+  // Admin : accès complet
+  if (isAdmin) return next();
+
+  // Membre : uniquement ses propres routes isolées
+  if (ACCOUNT_SELF_SERVICE_PATHS.has(p) || (req.method === "GET" && p.startsWith("/api/conversation/"))) {
+    return next();
+  }
+
+  // Chat : membre autorisé uniquement avec son propre PC IA lié
+  if (req.method === "POST" && p === "/api/query") {
+    if (!hasOwnAiServer(sess)) {
+      return res.status(403).json({
+        success: false,
+        error: "Pour protéger le serveur partagé, liez votre PC dans Paramètres → Mon PC & IA."
+      });
+    }
+    return next();
+  }
+
+  // Fermé par défaut : réservé admin
+  return res.status(403).json({ success: false, error: "Accès administrateur requis." });
 });
 // === END ALFRED SITE ACCESS GUARD ===
+
+// Reverse-proxy éphémère vers la sandbox sur tv (/s/<slug>/)
+const SANDBOX_UPSTREAM = process.env.SANDBOX_URL || 'http://100.107.131.95:4100';
+// Pont API authentifié vers la sandbox sur tv (/api/sandbox/*)
+app.use('/api/sandbox', async (req, res) => {
+  const token = String(process.env.SANDBOX_TOKEN || '').trim();
+  const slugRe = /^[a-z0-9][a-z0-9_-]{1,40}$/;
+
+  if (req.method === 'GET' && req.path === '/health') {
+    try {
+      const r = await fetch(`${SANDBOX_UPSTREAM}/health`, { signal: AbortSignal.timeout(5000) });
+      return res.status(r.status).json(await r.json());
+    } catch (_) {
+      return res.status(502).json({ ok: false, error: 'Sandbox indisponible' });
+    }
+  }
+
+  if (!token) return res.status(503).json({ error: 'SANDBOX_TOKEN non configuré' });
+
+  const forwardJson = async (method, targetPath, body, timeoutMs = 10000) => {
+    try {
+      const opts = {
+        method,
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      };
+      if (body !== undefined) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+      }
+      const r = await fetch(`${SANDBOX_UPSTREAM}${targetPath}`, opts);
+      const data = await r.json().catch(() => ({ error: 'Réponse invalide' }));
+      return res.status(r.status).json(data);
+    } catch (e) {
+      const code = e && e.name === 'TimeoutError' ? 504 : 502;
+      return res.status(code).json({ error: code === 504 ? 'Sandbox timeout' : 'Sandbox indisponible' });
+    }
+  };
+
+  if (req.method === 'GET' && req.path === '/apps') {
+    return forwardJson('GET', '/api/apps');
+  }
+  if (req.method === 'POST' && req.path === '/apps') {
+    return forwardJson('POST', '/api/apps', req.body || {});
+  }
+  if (req.method === 'POST' && req.path === '/exec') {
+    return forwardJson('POST', '/api/exec', req.body || {}, 35000);
+  }
+
+  const vm = req.path.match(/^\/apps\/([^/]+)\/visibility$/);
+  if (req.method === 'PATCH' && vm) {
+    if (!slugRe.test(vm[1])) return res.status(400).json({ error: 'Slug invalide' });
+    return forwardJson('PATCH', `/api/apps/${vm[1]}/visibility`, req.body || {});
+  }
+
+  const bm = req.path.match(/^\/apps\/([^/]+)\/bundle$/);
+  if (req.method === 'GET' && bm) {
+    if (!slugRe.test(bm[1])) return res.status(400).json({ error: 'Slug invalide' });
+    const target = new URL(`/api/apps/${bm[1]}/bundle`, SANDBOX_UPSTREAM);
+    const httpMod = target.protocol === 'https:' ? require('https') : require('http');
+    const upstream = httpMod.request(target, {
+      method: 'GET',
+      timeout: 15000,
+      headers: { Authorization: `Bearer ${token}` },
+    }, (upRes) => {
+      const hdrs = { 'Cache-Control': 'no-store' };
+      if (upRes.headers['content-type']) hdrs['Content-Type'] = upRes.headers['content-type'];
+      if (upRes.headers['content-disposition']) hdrs['Content-Disposition'] = upRes.headers['content-disposition'];
+      res.writeHead(upRes.statusCode || 502, hdrs);
+      upRes.pipe(res);
+    });
+    upstream.on('timeout', () => { upstream.destroy(); if (!res.headersSent) res.status(504).json({ error: 'Sandbox timeout' }); });
+    upstream.on('error', () => { if (!res.headersSent) res.status(502).json({ error: 'Sandbox indisponible' }); });
+    return upstream.end();
+  }
+
+  const am = req.path.match(/^\/apps\/([^/]+)$/);
+  if (am) {
+    if (!slugRe.test(am[1])) return res.status(400).json({ error: 'Slug invalide' });
+    if (req.method === 'GET') {
+      const qs = req.query.content === '1' ? '?content=1' : '';
+      return forwardJson('GET', `/api/apps/${am[1]}${qs}`);
+    }
+    if (req.method === 'DELETE') {
+      return forwardJson('DELETE', `/api/apps/${am[1]}`);
+    }
+  }
+
+  return res.status(404).json({ error: 'Route sandbox inconnue' });
+});
+
+
+app.use('/s', async (req, res) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(405).json({ error: 'Méthode non autorisée' });
+  }
+  const cleanPath = req.url.split('?')[0];
+  const m = cleanPath.match(/^\/([a-z0-9][a-z0-9_-]{1,40})(\/.*)?$/);
+  if (!m) return res.status(400).send('Slug invalide');
+  const slug = m[1];
+  if (!m[2]) return res.redirect(302, `/s/${slug}/`);
+
+  let isPublic = false;
+  try {
+    const metaRes = await fetch(`${SANDBOX_UPSTREAM}/meta/${slug}`, { signal: AbortSignal.timeout(3000) });
+    if (metaRes.status === 404) return res.status(404).send('Sandbox introuvable ou expirée');
+    if (metaRes.ok) {
+      const meta = await metaRes.json();
+      isPublic = meta && meta.visibility === 'public';
+    }
+  } catch (_) {
+    return res.status(502).send('Sandbox indisponible');
+  }
+
+  if (!isPublic) {
+    const sess = req.alfredSession || (typeof getSessionFromReq === 'function' ? getSessionFromReq(req) : null);
+    if (!sess || (!req.alfredIsAdmin && !isAdminSession(sess))) {
+      res.set({
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow',
+      });
+      return res.status(404).type('html').send(
+        "<!doctype html><html lang='fr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>404 — Sandbox indisponible</title></head>" +
+        "<body style='background:#0f172a;color:#f8fafc;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;text-align:center;'>" +
+        "<div style='max-width:380px;background:#1e293b;padding:24px;border-radius:12px;border:1px solid #334155;'>" +
+        "<h2 style='margin:0 0 8px 0;'>Sandbox introuvable ou privée</h2>" +
+        "<p style='margin:0 0 16px 0;color:#94a3b8;font-size:14px;'>Ce lien n'est pas public ou a expiré.</p>" +
+        "<a href='/' style='display:inline-block;padding:9px 16px;border-radius:8px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;font-size:13px;'>Retour à Alfred</a>" +
+        "</div></body></html>"
+      );
+    }
+  }
+
+  const target = new URL('/s' + req.url, SANDBOX_UPSTREAM);
+  const httpMod = target.protocol === 'https:' ? require('https') : require('http');
+  const upstream = httpMod.request(target, { method: req.method, timeout: 10000 }, (upRes) => {
+    res.writeHead(upRes.statusCode || 502, {
+      'Content-Type': upRes.headers['content-type'] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    upRes.pipe(res);
+  });
+  upstream.on('timeout', () => { upstream.destroy(); if (!res.headersSent) res.status(504).send('Sandbox timeout'); });
+  upstream.on('error', () => { if (!res.headersSent) res.status(502).send('Sandbox indisponible'); });
+  upstream.end();
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -1186,15 +1404,21 @@ app.get('/api/initial-data', async (req, res) => {
 });
 
 app.get('/api/article', async (req, res) => {
-    const { file: fileName } = req.query;
-    if (!fileName || fileName.includes('..') || fileName.includes('/')) return res.status(400).json({ message: 'Nom de fichier invalide.' });
-    const articlePath = path.join(__dirname, 'data', 'articles', fileName);
-    if (!fs.existsSync(articlePath)) return res.status(404).json({ message: 'Article non trouvé.' });
+    const fileName = typeof req.query.file === 'string' ? req.query.file.trim() : '';
+    if (!fileName || fileName.includes('..') || fileName.includes('/') || fileName.includes('\\') || !/\.csv$/i.test(fileName)) {
+        return res.status(400).json({ message: 'Nom de fichier invalide.' });
+    }
+    const articlesDir = path.resolve(__dirname, 'data', 'articles');
+    const articlePath = path.resolve(articlesDir, fileName);
+    if (!articlePath.startsWith(articlesDir + path.sep) || !fs.existsSync(articlePath)) {
+        return res.status(404).json({ message: 'Article non trouvé.' });
+    }
+    const escHtml = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     try {
         const data = await readCsvData(articlePath);
         if (data.length < 2) throw new Error("Format CSV invalide.");
-        const title = data[0][0] || 'Sans titre';
-        const content = data[1][0].replace(/\n/g, '<br>') || '';
+        const title = escHtml(data[0][0] || 'Sans titre');
+        const content = escHtml(data[1][0] || '').replace(/\n/g, '<br>');
         const htmlContent = `<div class="article-view"><button class="article-back-btn" onclick="refreshAllData()">← Retour</button><h2 class="article-title">${title}</h2><div class="article-content"><p>${content}</p></div></div>`;
         res.json({ success: true, htmlContent });
     } catch (e) { res.status(500).json({ message: 'Erreur lecture article.' }); }
@@ -1630,6 +1854,9 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
     console.log(`[QUERY] Requête reçue pour selectedSheet: ${req.body.selectedSheet}`);
 
     let { prompt: originalPrompt, language, selectedSheet, userEmail, conversation_id, category } = req.body;
+    if (!req.alfredIsAdmin && req.alfredSession && req.alfredSession.user && req.alfredSession.user.email) {
+        userEmail = String(req.alfredSession.user.email).trim().toLowerCase();
+    }
     const files = req.files || [];
     let prompt = originalPrompt;
 
@@ -1765,7 +1992,9 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
             const baseSystemPrompt = fs.existsSync(SYSTEM_PROMPT_PATH) ? fs.readFileSync(SYSTEM_PROMPT_PATH, 'utf-8') : 'Tu es Alfred, un assistant IA précis et serviable.';
             const languageDirective = "\n\nCONSIGNE DE COMPORTEMENT ET DE FORMAT : Tu interagis via une messagerie instantanée rapide. Rédige tes réponses de manière directe, fluide et conversationnelle. N'utilise des sections structurées (comme 'Sources') que si le plan t'a fourni des données réelles à citer. Priorise TOUJOURS les informations fournies dans le 'Contexte validé'. Si la réponse provient de documents locaux, cite la source. Si le contexte local est vide et que tu réponds grâce à tes connaissances générales, précise-le naturellement en début de réponse sans t'excuser. N'étale pas inutilement l'infrastructure interne ou le routage IA sauf lorsque l'utilisateur pose une question technique ou demande l'état du système. N'adresse JAMAIS la parole à 'Gervais' ni à 'Gérard' ni à un nom de module ou d'agent interne : ton seul interlocuteur dans le chat est l'utilisateur. Ne mentionne jamais d'échec de recherche interne ou de source hypothétique si aucune source réelle n'a été fournie.";
             
-            let messages = [{ role: 'system', content: baseSystemPrompt + languageDirective + cognitionSystemHint }];
+            const _sbxEnabled = Boolean(req.alfredIsAdmin) && (!selectedSheet || selectedSheet === "alfred - MajorDOM") && sandboxClient.isSandboxIntent(originalPrompt);
+            const _sbxSystemHint = _sbxEnabled ? sandboxClient.SYSTEM_HINT : "";
+            let messages = [{ role: 'system', content: baseSystemPrompt + languageDirective + cognitionSystemHint + _sbxSystemHint }];
 
             if (conversation_id && !isGuest && historyFileExists) {
                 const historyReader = fs.createReadStream(CHAT_HISTORY_PATH).pipe(csv());
@@ -2276,9 +2505,9 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                 model: effectiveFinalModel,
                                 messages: messages,
                                 stream: true,
-                                temperature: finalStageKey === "coding" ? 0.2 : 0.3,
-                                frequency_penalty: 1.1,
-                                presence_penalty: 0.5
+                                temperature: (finalStageKey === "coding" || (typeof _sbxEnabled !== "undefined" && _sbxEnabled)) ? 0.15 : 0.3,
+                                frequency_penalty: (finalStageKey === "coding" || (typeof _sbxEnabled !== "undefined" && _sbxEnabled)) ? 0 : 1.1,
+                                presence_penalty: (finalStageKey === "coding" || (typeof _sbxEnabled !== "undefined" && _sbxEnabled)) ? 0 : 0.5
                             })
                         };
                         const finalLlamaResponse = useLocalMatrix
@@ -2359,11 +2588,13 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                 typeof rawWebContext !== "undefined" ? rawWebContext : ""
                             ].filter(Boolean).join("\n\n");
 
+                            const _sbxDraftParsed = _sbxEnabled ? sandboxClient.extractFiles(draftResponseText) : null;
+                            const _sbxAuditHint = _sbxDraftParsed ? "\n\n[SANDBOX ACTIF : conserve intactes les balises [[sbx-file: ...]] ... [[/sbx-file]] ainsi que le code HTML généré.]" : "";
                             const auditResult = await auditEpistemicWithGemini({
                                 userPrompt: originalPrompt,
                                 alfredDraft: draftResponseText,
                                 alfredPlan,
-                                retrievedContext: availableSources
+                                retrievedContext: availableSources + _sbxAuditHint
                             });
 
                             fullResponseText = (auditResult && auditResult.finalText) ? auditResult.finalText : draftResponseText;
@@ -2417,6 +2648,27 @@ app.post('/api/query', upload.array('files'), async (req, res) => {
                                     );
                                 } catch (curErr) {
                                     console.error("[CURIOSITY-SEED] Erreur d'enregistrement :", curErr.message);
+                                }
+                            }
+
+                            if (_sbxEnabled) {
+                                const _sbxFinal = sandboxClient.extractFiles(fullResponseText) || _sbxDraftParsed;
+                                if (_sbxFinal) {
+                                    if (typeof sendSSE === "function") {
+                                        sendSSE({ type: "status_update", content: "Déploiement dans la Sandbox (tv)...", target_node: "tv" });
+                                    }
+                                    const _dep = await sandboxClient.deployApp(originalPrompt, _sbxFinal.files);
+                                    if (_dep.ok) {
+                                        const _fileList = Object.keys(_sbxFinal.files).join(", ");
+                                        if (_sbxFinal.usedTags) {
+                                            const _cleaned = sandboxClient.replaceTags(fullResponseText, "");
+                                            fullResponseText = `${_cleaned.trimEnd()}\n\nFichiers déployés : ${_fileList}\nSandbox déployée : /s/${_dep.slug}/ (privé · 24h)`;
+                                        } else {
+                                            fullResponseText = `${fullResponseText.trimEnd()}\n\nSandbox déployée : /s/${_dep.slug}/ (privé · 24h)`;
+                                        }
+                                    } else {
+                                        fullResponseText = `${sandboxClient.tagsToMarkdown(fullResponseText).trimEnd()}\n\n⚠️ Déploiement sandbox impossible (${_dep.error}).`;
+                                    }
                                 }
                             }
 
@@ -2504,13 +2756,14 @@ app.post('/api/generate-file', (req, res) => {
 });
 
 app.get('/api/conversations', async (req, res) => {
-    const userEmail = req.query.userEmail || (req.alfredSession && req.alfredSession.user && req.alfredSession.user.email);
+    const sessEmail = (req.alfredSession && req.alfredSession.user && req.alfredSession.user.email) || "";
+    const userEmail = String((req.alfredIsAdmin && req.query.userEmail) ? req.query.userEmail : sessEmail).trim().toLowerCase();
     if (!userEmail || !fs.existsSync(CHAT_HISTORY_PATH)) return res.json([]);
     const conversations = {};
     fs.createReadStream(CHAT_HISTORY_PATH).pipe(csv())
         .on('data', (row) => {
             const cid = (row.conversation_id || "").trim();
-            if (row.user_email === userEmail && cid.length >= 8 && (row.role === "user" || row.role === "model" || row.role === "assistant") && !conversations[cid]) {
+            if (String(row.user_email || '').trim().toLowerCase() === userEmail && cid.length >= 8 && (row.role === "user" || row.role === "model" || row.role === "assistant") && !conversations[cid]) {
                 const titleSrc = (row.content || "").replace(/\s+/g, " ").trim();
                 conversations[cid] = { id: cid, title: titleSrc.substring(0, 40) + (titleSrc.length > 40 ? "..." : ""), timestamp: row.timestamp };
             }
@@ -2520,14 +2773,15 @@ app.get('/api/conversations', async (req, res) => {
 
 app.get('/api/conversation/:id', async (req, res) => {
     const { id } = req.params;
-    const userEmail = req.query.userEmail || (req.alfredSession && req.alfredSession.user && req.alfredSession.user.email);
+    const sessEmail = (req.alfredSession && req.alfredSession.user && req.alfredSession.user.email) || "";
+    const userEmail = String((req.alfredIsAdmin && req.query.userEmail) ? req.query.userEmail : sessEmail).trim().toLowerCase();
     if (!userEmail) return res.status(403).json({ message: "Non autorisé" });
     if (!fs.existsSync(CHAT_HISTORY_PATH)) return res.json([]);
     const messages = [];
     fs.createReadStream(CHAT_HISTORY_PATH).pipe(csv())
         .on('data', (row) => {
             const cid = (row.conversation_id || "").trim();
-            if (row.user_email === userEmail && cid === id && (row.role === "user" || row.role === "model" || row.role === "assistant")) {
+            if (String(row.user_email || '').trim().toLowerCase() === userEmail && cid === id && (row.role === "user" || row.role === "model" || row.role === "assistant")) {
                 messages.push({ role: row.role === 'model' ? 'assistant' : 'user', content: row.content });
             }
         })
@@ -3439,6 +3693,9 @@ app.post("/api/me/memory/reset", rateLimitAuth, (req, res) => {
   if (!sess || (!sess.localAdmin && !sess.user)) {
     return res.status(401).json({ success: false, error: "Authentification requise." });
   }
+  if (!req.alfredIsAdmin && !isAdminSession(sess)) {
+    return res.status(403).json({ success: false, error: "Accès administrateur requis." });
+  }
   try {
     const result = resetOptionalMemory();
     return res.json(result);
@@ -3698,15 +3955,7 @@ function sanitizeAccountForClient(record) {
     };
 }
 
-app.get("/api/me", requireGoogleSession, (req, res) => {
-    const sub = req.alfredSession.user.googleSub;
-    const pairings = loadPairings();
-    const record = pairings.users[sub];
-    if (!record) {
-        return res.status(404).json({ success: false, error: "Compte introuvable." });
-    }
-    return res.json({ success: true, account: sanitizeAccountForClient(record) });
-});
+
 
 app.patch("/api/me/profile", rateLimitAuth, requireGoogleSession, (req, res) => {
     const sub = req.alfredSession.user.googleSub;
@@ -3867,6 +4116,165 @@ function pruneExpiredLinkTokens() {
   }
 }
 
+app.get("/api/me/node-prefs", rateLimitAuth, requireGoogleSession, (req, res) => {
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  if (!sub) return res.status(401).json({ success: false, error: "Session invalide." });
+  return res.json({ success: true, prefs: nodePrefs.get(sub) });
+});
+
+app.put("/api/me/node-prefs", rateLimitAuth, requireGoogleSession, (req, res) => {
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  if (!sub) return res.status(401).json({ success: false, error: "Session invalide." });
+  try {
+    const prefs = nodePrefs.update(sub, req.body && typeof req.body === "object" ? req.body : {});
+    return res.json({ success: true, prefs });
+  } catch (e) {
+    return res.status(500).json({ success: false, error: e && e.message ? e.message : "Erreur sauvegarde préférences PC." });
+  }
+});
+
+
+const _agentRateMap = new Map();
+function rateLimitAgent(req, res, next) {
+  const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || "unknown");
+  const now = Date.now();
+  const entry = _agentRateMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    _agentRateMap.set(ip, { count: 1, resetAt: now + 60000 });
+    return next();
+  }
+  entry.count++;
+  if (entry.count > 60) {
+    return res.status(429).json({ success: false, error: "Trop de heartbeats." });
+  }
+  return next();
+}
+
+app.get("/api/me/agent-token", rateLimitAuth, requireGoogleSession, (req, res) => {
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  if (!sub) return res.status(401).json({ success: false, error: "Session invalide." });
+  return res.json({ success: true, ...nodePool.getTokenMeta(sub) });
+});
+
+app.post("/api/me/agent-token", rateLimitAuth, requireGoogleSession, (req, res) => {
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  if (!sub) return res.status(401).json({ success: false, error: "Session invalide." });
+  try {
+    const label = req.body && typeof req.body.label === "string" ? req.body.label : "pc-local";
+    const issued = nodePool.issueToken(sub, label);
+    return res.json({ success: true, ...issued });
+  } catch (e) {
+    return res.status(500).json({ success: false, error: e.message || "Erreur génération jeton agent." });
+  }
+});
+
+app.delete("/api/me/agent-token", rateLimitAuth, requireGoogleSession, (req, res) => {
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  if (!sub) return res.status(401).json({ success: false, error: "Session invalide." });
+  return res.json({ success: true, ...nodePool.revokeToken(sub) });
+});
+
+app.get("/api/pool/status", (req, res) => {
+  if (!req.alfredSession) return res.status(401).json({ success: false, error: "Authentification requise." });
+  const sub = req.alfredSession.user && req.alfredSession.user.googleSub;
+  const status = nodePool.getStatus({
+    requesterId: sub,
+    isAdmin: Boolean(req.alfredIsAdmin || isAdminSession(req.alfredSession)),
+    getPrefs: (id) => nodePrefs.get(id),
+  });
+  return res.json({ success: true, pool: { ...status, queue: nodeQueue.stats() } });
+});
+
+app.post("/api/agent/heartbeat", rateLimitAgent, (req, res) => {
+  const auth = nodePool.verifyAgentToken(req);
+  if (!auth) return res.status(401).json({ success: false, error: "Jeton agent invalide." });
+  try {
+    const prefs = nodePrefs.get(auth.accountId);
+    const out = nodePool.recordHeartbeat({
+      tokenHash: auth.hash,
+      accountId: auth.accountId,
+      label: auth.label,
+      payload: req.body,
+      prefs,
+    });
+    return res.json({ success: true, prefs, ...out });
+  } catch (e) {
+    return res.status(500).json({ success: false, error: e.message || "Erreur heartbeat." });
+  }
+});
+
+app.get("/api/agent/config", rateLimitAgent, (req, res) => {
+  const auth = nodePool.verifyAgentToken(req);
+  if (!auth) return res.status(401).json({ success: false, error: "Jeton agent invalide." });
+  return res.json({ success: true, prefs: nodePrefs.get(auth.accountId) });
+});
+
+app.get("/api/agent/poll", rateLimitAgent, (req, res) => {
+  const auth = nodePool.verifyAgentToken(req);
+  if (!auth) return res.status(401).json({ success: false, error: "Jeton agent invalide." });
+  const node = nodePool.getNode(auth.accountId);
+  if (!node || !node.lastSeenAt || (Date.now() - node.lastSeenAt) > nodePool.ONLINE_TTL_MS) {
+    return res.json({ success: true, job: null, effective: null, reason: "heartbeat_required" });
+  }
+  const prefs = nodePrefs.get(auth.accountId);
+  const eff = nodePool.evaluateNode(node, prefs, Date.now());
+  if (!eff.eligible) {
+    return res.json({ success: true, job: null, effective: eff });
+  }
+  const job = nodeQueue.claimNext({
+    accountId: auth.accountId,
+    label: auth.label,
+    models: (node.metrics && node.metrics.models) || [],
+    maxThreads: eff.maxThreads,
+  });
+  return res.json({ success: true, job, effective: eff });
+});
+
+app.post("/api/agent/result", rateLimitAgent, (req, res) => {
+  const auth = nodePool.verifyAgentToken(req);
+  if (!auth) return res.status(401).json({ success: false, error: "Jeton agent invalide." });
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const done = nodeQueue.completeJob({
+    jobId: body.jobId,
+    accountId: auth.accountId,
+    ok: Boolean(body.ok),
+    content: body.content,
+    model: body.model,
+    error: body.error,
+  });
+  if (!done.ok) {
+    return res.status(done.status || 400).json({ success: false, error: done.error });
+  }
+  const prefs = nodePrefs.get(auth.accountId);
+  const eff = nodePool.recordUsage(auth.accountId, done.durationSec, prefs);
+  return res.json({ success: true, durationSec: done.durationSec, effective: eff });
+});
+
+app.post("/api/pool/test-job", rateLimitAuth, async (req, res) => {
+  if (!req.alfredSession) {
+    return res.status(401).json({ success: false, error: "Authentification requise." });
+  }
+  if (!req.alfredIsAdmin && !isAdminSession(req.alfredSession)) {
+    return res.status(403).json({ success: false, error: "Accès administrateur requis." });
+  }
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const prompt = String(body.prompt || "Réponds uniquement OK.").trim().slice(0, 400);
+  const model = typeof body.model === "string" ? body.model.trim().slice(0, 80) : "";
+  const allowSelf = body.allowSelf !== false;
+  const sub = req.alfredSession && req.alfredSession.user && req.alfredSession.user.googleSub;
+  const claimTimeoutMs = Math.min(20000, Math.max(100, Number(body.claimTimeoutMs || 15000)));
+  const result = await nodeQueue.enqueue({
+    model,
+    system: "Tu exécutes une vérification technique brève et sans contexte privé.",
+    messages: [{ role: "user", content: prompt }],
+    maxTokens: 64,
+    excludeAccountId: allowSelf ? null : sub,
+    claimTimeoutMs,
+    runTimeoutMs: 30000,
+  });
+  return res.json({ success: Boolean(result.ok), result });
+});
+
 app.post("/api/me/link-token", rateLimitAuth, requireGoogleSession, (req, res) => {
   pruneExpiredLinkTokens();
   const sub = req.alfredSession.user.googleSub;
@@ -3911,8 +4319,9 @@ app.post("/api/me/link-token", rateLimitAuth, requireGoogleSession, (req, res) =
   const pkgCmd = distro === "arch" ? "sudo pacman -Syu --needed curl" : "sudo apt-get update && sudo apt-get install -y curl";
   const envPrefix = cleanLlmUrl ? `OLLAMA_URL="${cleanLlmUrl}" ALFRED_LLM_TARGET="${targetRole}" ` : `ALFRED_LLM_TARGET="${targetRole}" `;
   const claimReq = `${envPrefix}curl -sS -X POST "${baseOrigin}/api/link/claim" -H "Content-Type: application/json" -d '{"token":"${token}","tunnelUrl":"${cleanUrl}"}'`;
+  const envFileBlock = `mkdir -p ~/.config/alfred-link && umask 077 && cat <<'EOF' > ~/.config/alfred-link/link.env\nALFRED_BASE_URL=${baseOrigin}\nTUNNEL_URL=${cleanUrl}\nOLLAMA_URL=${cleanLlmUrl}\nALFRED_LLM_TARGET=${targetRole}\nEOF`;
   const claimCommand = bgMode === "service"
-    ? `${pkgCmd} && ${claimReq} && mkdir -p ~/.config/systemd/user && cat <<'EOF' > ~/.config/systemd/user/alfred-link.service\n[Unit]\nDescription=Alfred AI Link\nAfter=network-online.target\n\n[Service]\nType=simple\nEnvironment=OLLAMA_URL=${cleanLlmUrl}\nEnvironment=ALFRED_LLM_TARGET=${targetRole}\nExecStart=/bin/sh -c '${claimReq}'\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now alfred-link.service`
+    ? `${pkgCmd} && ${claimReq} && ${envFileBlock} && echo "Liaison enregistrée : ~/.config/alfred-link/link.env prêt pour l'agent local."`
     : `${pkgCmd} && ${claimReq}`;
 
   return res.json({
@@ -4309,13 +4718,16 @@ app.get("/api/auth/google/callback", rateLimitAuth, async (req, res) => {
 app.get("/api/session/status", rateLimitAuth, (req, res) => {
     const sess = getSessionFromReq(req);
     if (!sess) {
-        return res.json({ success: true, authenticated: false, user: null, tunnelUrl: null });
+        return res.json({ success: true, authenticated: false, isAdmin: false, hasOwnAi: false, user: null, tunnelUrl: null });
     }
     const pairings = loadPairings();
     const record = pairings.users[sess.user.googleSub] || {};
     return res.json({
         success: true,
         authenticated: true,
+        isAdmin: isAdminSession(sess),
+        hasOwnAi: hasOwnAiServer(sess),
+        authProvider: sess.authProvider || "google",
         user: sess.user,
         tunnelUrl: record.tunnelUrl || null
     });
@@ -4353,6 +4765,224 @@ app.post("/api/session/logout", rateLimitAuth, (req, res) => {
     if (sess) { activeSessions.delete(sess.sid); saveSessionsToDisk(); }
     res.setHeader("Set-Cookie", SESSION_COOKIE_NAME + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
     return res.json({ success: true });
+});
+
+function getSafePublicOrigin(req) {
+    const envBase = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+    if (envBase) return envBase;
+    const host = String(req.get("host") || "").toLowerCase();
+    const allowed = new Set(["alfred-majordom.site", "www.alfred-majordom.site", "localhost:3000", "127.0.0.1:3000"]);
+    if (allowed.has(host)) {
+        const proto = (req.secure || req.headers["x-forwarded-proto"] === "https" || (!host.startsWith("127.") && !host.startsWith("localhost"))) ? "https" : "http";
+        return `${proto}://${host}`;
+    }
+    return "https://alfred-majordom.site";
+}
+
+function isSameOriginOk(req) {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    try {
+        const oHost = new URL(String(origin)).host.toLowerCase();
+        const rHost = String(req.get("host") || "").toLowerCase();
+        const pubHost = new URL(getSafePublicOrigin(req)).host.toLowerCase();
+        return oHost === rHost || oHost === pubHost;
+    } catch (_) {
+        return false;
+    }
+}
+
+function setAlfredSessionCookie(req, res, sid) {
+    const baseUrl = getSafePublicOrigin(req);
+    const isHttps = baseUrl.startsWith("https://") || req.secure || req.headers["x-forwarded-proto"] === "https";
+    const parts = [
+        SESSION_COOKIE_NAME + "=" + encodeURIComponent(sid),
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Max-Age=" + Math.floor(SESSION_TTL_MS / 1000)
+    ];
+    if (isHttps) parts.push("Secure");
+    res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+function revokeUserSessions(accountId) {
+    let changed = false;
+    for (const [sid, sess] of activeSessions.entries()) {
+        if (sess && sess.user && sess.user.googleSub === accountId) {
+            activeSessions.delete(sid);
+            changed = true;
+        }
+    }
+    if (changed) saveSessionsToDisk();
+}
+
+function ensureLocalPairingRecord(accountId, email, name) {
+    const pairings = loadPairings();
+    if (!pairings.users[accountId]) {
+        pairings.users[accountId] = normalizeUserAccount(null, { sub: accountId, email, name }, null);
+        savePairings(pairings);
+    }
+    return pairings.users[accountId];
+}
+
+app.get("/api/me/local-password", rateLimitAuth, requireGoogleSession, (req, res) => {
+    const sess = req.alfredSession;
+    if (sess.localAdmin) return res.status(403).json({ success: false, error: "Compte local-admin non modifiable ici." });
+    const sub = sess.user && sess.user.googleSub;
+    const rec = localAuth.getByAccountId(sub);
+    return res.json({
+        success: true,
+        hasPassword: Boolean(rec),
+        email: (rec && rec.email) || (sess.user && sess.user.email) || "",
+        updatedAt: rec ? rec.updatedAt : null
+    });
+});
+
+app.post("/api/me/local-password", rateLimitAuth, requireGoogleSession, async (req, res) => {
+    if (!isSameOriginOk(req)) return res.status(403).json({ success: false, error: "Origine refusée." });
+    const sess = req.alfredSession;
+    if (sess.localAdmin || !sess.user || !sess.user.googleSub || !sess.user.email) {
+        return res.status(403).json({ success: false, error: "Session utilisateur requise." });
+    }
+    try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const r = await localAuth.setPasswordForAuthenticated({
+            accountId: sess.user.googleSub,
+            email: sess.user.email,
+            name: sess.user.name || "",
+            newPassword: body.newPassword,
+            currentPassword: body.currentPassword
+        });
+        if (!r.ok) return res.status(r.status || 400).json({ success: false, error: r.error });
+        return res.json({ success: true, email: r.email, updatedAt: r.updatedAt });
+    } catch (err) {
+        console.error("[LOCAL-AUTH] setPassword:", err.message);
+        return res.status(500).json({ success: false, error: "Erreur serveur." });
+    }
+});
+
+app.post("/api/auth/local/login", rateLimitAuth, async (req, res) => {
+    if (!isSameOriginOk(req)) return res.status(403).json({ success: false, error: "Origine refusée." });
+    try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const r = await localAuth.loginLocal({ email: body.email, password: body.password });
+        if (!r.ok) return res.status(r.status || 401).json({ success: false, error: r.error });
+
+        const rec = ensureLocalPairingRecord(r.user.accountId, r.user.email, r.user.name);
+        const sid = crypto.randomBytes(32).toString("hex");
+        const now = Date.now();
+        activeSessions.set(sid, {
+            user: {
+                googleSub: r.user.accountId,
+                email: r.user.email,
+                name: (rec && rec.name) || r.user.name
+            },
+            authProvider: "local",
+            createdAt: now,
+            expiresAt: now + SESSION_TTL_MS
+        });
+        saveSessionsToDisk();
+        setAlfredSessionCookie(req, res, sid);
+        return res.json({
+            success: true,
+            user: { email: r.user.email, name: (rec && rec.name) || r.user.name }
+        });
+    } catch (err) {
+        console.error("[LOCAL-AUTH] login:", err.message);
+        return res.status(500).json({ success: false, error: "Erreur lors de la connexion." });
+    }
+});
+
+app.post("/api/auth/local/register", rateLimitAuth, async (req, res) => {
+    if (!isSameOriginOk(req)) return res.status(403).json({ success: false, error: "Origine refusée." });
+    const genericMsg = "Si cette adresse est disponible, un courriel de vérification vient d'être envoyé.";
+    try {
+        if (!process.env.EMAIL_HOST || !process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+            return res.status(503).json({ success: false, error: "L'envoi de courriels n'est pas configuré sur le serveur." });
+        }
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const blocked = new Set(ADMIN_EMAILS_LIST);
+        const pairings = loadPairings();
+        for (const rec of Object.values((pairings && pairings.users) || {})) {
+            if (rec && rec.email) blocked.add(String(rec.email).trim().toLowerCase());
+        }
+        const r = await localAuth.registerLocal({
+            email: body.email,
+            name: body.name,
+            password: body.password,
+            blockedEmails: blocked
+        });
+        if (!r.ok) return res.status(r.status || 400).json({ success: false, error: r.error });
+
+        if (r.sendEmail) {
+            const verifyUrl = `${getSafePublicOrigin(req)}/api/auth/local/verify?token=${encodeURIComponent(r.token)}`;
+            transporter.sendMail({
+                from: `"alfred - MajorDOM" <${process.env.EMAIL_USER}>`,
+                to: r.email,
+                subject: "Vérifiez votre compte Alfred MajorDOM",
+                text: `Bonjour ${r.name},\n\nConfirmez votre adresse en ouvrant ce lien (valable 24 h) :\n${verifyUrl}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce courriel.`
+            }).catch((e) => console.error("[LOCAL-AUTH] Erreur SMTP verify:", e.message));
+        }
+        return res.json({ success: true, message: genericMsg });
+    } catch (err) {
+        console.error("[LOCAL-AUTH] register:", err.message);
+        return res.status(500).json({ success: false, error: "Erreur lors de l'inscription." });
+    }
+});
+
+app.get("/api/auth/local/verify", rateLimitAuth, (req, res) => {
+    const r = localAuth.verifyEmailToken(req.query.token);
+    if (!r.ok) {
+        return res.status(400).send(
+            "<!doctype html><html lang='fr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Vérification</title></head>" +
+            "<body style='background:#0f172a;color:#f8fafc;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px;text-align:center;'>" +
+            "<div style='max-width:420px;background:#1e293b;padding:24px;border-radius:12px;border:1px solid #334155;'>" +
+            "<h2 style='margin-top:0;color:#fca5a5;'>Lien invalide ou expiré</h2><p>Demandez un nouveau lien depuis le formulaire d'inscription.</p>" +
+            "<a href='/' style='display:inline-block;margin-top:12px;padding:10px 18px;border-radius:8px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;'>Retour à Alfred</a></div></body></html>"
+        );
+    }
+    ensureLocalPairingRecord(r.accountId, r.email, r.name);
+    return res.redirect("/?auth_verified=1");
+});
+
+app.post("/api/auth/local/forgot", rateLimitAuth, async (req, res) => {
+    if (!isSameOriginOk(req)) return res.status(403).json({ success: false, error: "Origine refusée." });
+    const genericMsg = "Si un compte local correspond à cette adresse, un lien de réinitialisation a été envoyé.";
+    try {
+        if (!process.env.EMAIL_HOST || !process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+            return res.status(503).json({ success: false, error: "L'envoi de courriels n'est pas configuré sur le serveur." });
+        }
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const r = localAuth.createResetToken(body.email);
+        if (r.sendEmail) {
+            const resetUrl = `${getSafePublicOrigin(req)}/?reset_token=${encodeURIComponent(r.token)}`;
+            transporter.sendMail({
+                from: `"alfred - MajorDOM" <${process.env.EMAIL_USER}>`,
+                to: r.email,
+                subject: "Réinitialisation du mot de passe Alfred MajorDOM",
+                text: `Pour choisir un nouveau mot de passe (lien valable 30 min) :\n${resetUrl}\n\nSi vous n'avez rien demandé, ignorez ce courriel.`
+            }).catch((e) => console.error("[LOCAL-AUTH] Erreur SMTP reset:", e.message));
+        }
+        return res.json({ success: true, message: genericMsg });
+    } catch (err) {
+        console.error("[LOCAL-AUTH] forgot:", err.message);
+        return res.status(500).json({ success: false, error: "Erreur serveur." });
+    }
+});
+
+app.post("/api/auth/local/reset", rateLimitAuth, async (req, res) => {
+    if (!isSameOriginOk(req)) return res.status(403).json({ success: false, error: "Origine refusée." });
+    try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const r = await localAuth.resetPasswordWithToken({ rawToken: body.token, newPassword: body.password });
+        if (!r.ok) return res.status(r.status || 400).json({ success: false, error: r.error });
+        revokeUserSessions(r.accountId);
+        return res.json({ success: true, message: "Mot de passe mis à jour. Vous pouvez vous connecter." });
+    } catch (err) {
+        console.error("[LOCAL-AUTH] reset:", err.message);
+        return res.status(500).json({ success: false, error: "Erreur serveur." });
+    }
 });
 
 app.post("/api/session/set-sid", rateLimitAuth, (req, res) => {

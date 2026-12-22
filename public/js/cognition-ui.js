@@ -354,6 +354,7 @@ window._lastDockPanelHtml = null;
     }
 
     async function refreshServerQueryStatus() {
+        if (!window.__alfredSession || !window.__alfredSession.isAdmin) return;
         if (_queryStatusFetchInFlight) return;
         _queryStatusFetchInFlight = true;
         try {
